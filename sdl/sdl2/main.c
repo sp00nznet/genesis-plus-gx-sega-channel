@@ -4,6 +4,7 @@
 #include "shared.h"
 #include "sms_ntsc.h"
 #include "md_ntsc.h"
+#include "sega_channel.h"
 
 #define SOUND_FREQUENCY 48000
 #define SOUND_SAMPLES_SIZE  2048
@@ -353,7 +354,25 @@ static int sdl_control_update(SDL_Keycode keystate)
 
       case SDLK_F5:
       {
-        log_error ^= 1;
+        /* Sega Channel: Force-boot pre-loaded game.
+         * Remaps bank 0 to game data at DRAM $200000 and resets. */
+        if (cart.hw.time_w == mapper_sega_channel_w && cart.romsize > 0x200000)
+        {
+          int bi;
+          uint8 *game_base = cart.rom + 0x200000;
+          fprintf(stderr, "[SEGA CHANNEL] F5: Force-booting game at DRAM $200000\n");
+          /* Remap banks 0-3 to the game data */
+          for (bi = 0; bi < 0x20; bi++)
+          {
+            m68k.memory_map[bi].base = game_base + (bi << 16);
+          }
+          /* Reset the CPU to boot from the new mapping */
+          gen_reset(0);
+        }
+        else
+        {
+          log_error ^= 1;
+        }
         break;
       }
 
