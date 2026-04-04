@@ -44,6 +44,7 @@ sega_channel_t sc_adapter;
 
 void sega_channel_init(void)
 {
+  fprintf(stderr, "[SEGA CHANNEL] Adapter initialized - ROM detected as Sega Channel\n");
   memset(&sc_adapter, 0, sizeof(sc_adapter));
 
   /* Default bank mapping: linear (bank N = page N) */
@@ -109,6 +110,10 @@ void sega_channel_reset(int hard_reset)
   if (hard_reset)
   {
     sega_channel_init_adapter_state();
+    fprintf(stderr, "[SEGA CHANNEL] Hard reset - adapter state block written to $FF8400\n");
+    fprintf(stderr, "[SEGA CHANNEL]   DRAM ptr=$%06X  ROM size=$%06X\n",
+            (work_ram[0x8400]<<24)|(work_ram[0x8401]<<16)|(work_ram[0x8402]<<8)|work_ram[0x8403],
+            (work_ram[0x8404]<<24)|(work_ram[0x8405]<<16)|(work_ram[0x8406]<<8)|work_ram[0x8407]);
   }
 }
 
