@@ -183,13 +183,14 @@ void sega_channel_reset(int hard_reset)
      */
     if (cart.romsize > 0x5D1A)
     {
-      /* Patch: bne.b $5d1a -> nop (skip "buffer[$CC] != 1" check) */
-      cart.rom[0x5D08] = 0x4E;  /* NOP */
-      cart.rom[0x5D09] = 0x71;
-      /* Patch: bne.b after $FF check -> nop (skip "buffer[$1E1] == $FF" check) */
-      cart.rom[0x5D18] = 0x4E;  /* NOP */
-      cart.rom[0x5D19] = 0x71;
-      fprintf(stderr, "[SEGA CHANNEL] Patched game selection at $5D08/$5D18 (bypass comm buffer check)\n");
+      /* Patch: bne.b $5d1a -> nop (skip "buffer[$CC] != 1" check)
+       * NOTE: GPGX stores ROM data word-swapped for little-endian.
+       * So byte at 68K addr $5D08 is cart.rom[0x5D09], and
+       *    byte at 68K addr $5D09 is cart.rom[0x5D08].
+       */
+      cart.rom[0x5D09] = 0x4E;  /* NOP high byte (68K addr $5D08) */
+      cart.rom[0x5D08] = 0x71;  /* NOP low byte  (68K addr $5D09) */
+      fprintf(stderr, "[SEGA CHANNEL] Patched game selection at $5D08 (bypass comm buffer check)\n");
     }
 
     fprintf(stderr, "[SEGA CHANNEL] Hard reset - adapter state block written to $FF8400\n");
@@ -607,47 +608,109 @@ void sega_channel_frame_update(void)
   if (cart.hw.time_w != mapper_sega_channel_w)
     return;
 
-  /* Check if we have game data loaded beyond the menu ROM.
-   * The menu ROM occupies 0-$1FFFFF (2MB). If cart.romsize > $200000,
-   * there's game data at $200000+.
-   */
+  /* Check if we have game data loaded beyond the menu ROM. */
   if (cart.romsize <= 0x200000)
     return;
 
-  game_addr = 0x200000;  /* Where we loaded the game in DRAM */
+  game_addr = 0x200000;
 
-  /* Write comm buffer values to work_ram.
-   * $FFE1A8 + offset = work_ram[0xE1A8 + offset]
+  /* The download progress is driven by bit 0 of $2c(a5) in the
+   * bytecode interpreter. The handler at $1302 checks this bit:
+   *   bclr.b #0, $2c(a5)  -- test and clear
+   *   beq    wait          -- if was 0, retry next frame
+   *   continue             -- if was 1, download "complete"
+   *
+   * We need to find A5's value in RAM and set that bit.
+   * A5 typically points to a state block in work_ram.
+   * Common values: $FF8000, $FFE000, etc.
+   *
+   * Rather than guess, scan work_ram for a marker pattern.
+   * The code at $5DB2 does: move.l $8400.w, $56(a5)
+   * So work_ram[$56 + (a5 & 0xFFFF)] should contain the value
+   * that was at $FF8400 (our DRAM pointer = $200000 or $400000).
+   *
+   * Brute force: try setting the completion bit at multiple
+   * possible A5 base offsets.
    */
-
-  /* buffer[$CC] = 1 (game available) */
-  if (work_ram[0xE1A8 + 0xCC] != 0x01)
   {
-    static int log_count = 0;
-    if (log_count < 5)
+    static int frame_count = 0;
+    static uint16 a5_offset = 0;
+    frame_count++;
+
+    /* Wait 60 frames (1 second) for the ROM to finish init,
+     * then start signaling download complete every frame. */
+    if (frame_count > 60)
     {
-      fprintf(stderr, "[SEGA CHANNEL] Setting comm buffer: game ready at $%06X (was %02X)\n",
-              game_addr, work_ram[0xE1A8 + 0xCC]);
-      log_count++;
+      /* Try to find A5 by scanning for our known state value.
+       * $56(a5) should contain the DRAM pointer we wrote to $FF8400.
+       * Search work_ram for the pattern. */
+      if (a5_offset == 0)
+      {
+        uint32 dram_ptr = (work_ram[0x8400] << 24) | (work_ram[0x8401] << 16) |
+                          (work_ram[0x8402] << 8) | work_ram[0x8403];
+        uint16 i;
+        for (i = 0; i < 0xE000; i += 2)
+        {
+          uint32 val = (work_ram[i + 0x56] << 24) | (work_ram[i + 0x57] << 16) |
+                       (work_ram[i + 0x58] << 8) | work_ram[i + 0x59];
+          if (val == dram_ptr && dram_ptr != 0)
+          {
+            a5_offset = i;
+            fprintf(stderr, "[SEGA CHANNEL] Found A5 base: $FF%04X (state[$56]=$%06X matches DRAM ptr)\n",
+                    a5_offset, dram_ptr);
+            break;
+          }
+        }
+
+        if (a5_offset == 0 && frame_count == 120)
+        {
+          fprintf(stderr, "[SEGA CHANNEL] Could not find A5 by scanning, using ROM patch.\n");
+        }
+      }
+
+      if (a5_offset != 0)
+      {
+        /* Set bit 0 of $2c(a5) = download complete */
+        work_ram[a5_offset + 0x2C] |= 0x01;
+      }
+
+      /* Patch the bytecode handler at $1302 to always succeed.
+       * Original: bclr.b #0, $2c(a5) / beq.b $130e (wait)
+       * Patch the beq to NOP so it always falls through to "continue".
+       */
+      if (frame_count == 61)
+      {
+        /* Patch all download completion wait handlers.
+         * GPGX word-swaps ROM: 68K addr N = cart.rom[N^1]
+         * beq.b = 67 xx -> NOP = 4E 71
+         * So cart.rom[addr^1] gets the swapped bytes.
+         */
+        /* $1308: beq.b $130e -> NOP */
+        cart.rom[0x1309] = 0x4E;
+        cart.rom[0x1308] = 0x71;
+
+        /* $132E: check the completion flag at $1328 */
+        /* bclr.b #0, $2c(a5) at $1328 is 08AD 0000 002C
+         * followed by beq.b at $132E */
+        cart.rom[0x132F] = 0x4E;
+        cart.rom[0x132E] = 0x71;
+
+        /* $1384: check at $137E */
+        cart.rom[0x1385] = 0x4E;
+        cart.rom[0x1384] = 0x71;
+
+        fprintf(stderr, "[SEGA CHANNEL] Patched download wait handlers (word-swapped ROM)\n");
+      }
     }
   }
+
+  /* Also keep the comm buffer populated */
   work_ram[0xE1A8 + 0xCC] = 0x01;
-
-  /* buffer[$1E1] = game slot (1 = first game, non-zero/non-$FF) */
   work_ram[0xE1A8 + 0x1E1] = 0x01;
-
-  /* buffer[$1E2-$1E5] = DRAM address of game data
-   * The menu ROM reads 4 bytes sequentially, building a 32-bit
-   * address via ror.l #8 after each byte:
-   *   byte1 -> addr[31:24]
-   *   byte2 -> addr[23:16]
-   *   byte3 -> addr[15:8]
-   *   byte4 -> addr[7:0]
-   */
-  work_ram[0xE1A8 + 0x1E2] = (game_addr >> 24) & 0xFF;  /* $00 */
-  work_ram[0xE1A8 + 0x1E3] = (game_addr >> 16) & 0xFF;  /* $20 */
-  work_ram[0xE1A8 + 0x1E4] = (game_addr >> 8) & 0xFF;   /* $00 */
-  work_ram[0xE1A8 + 0x1E5] = game_addr & 0xFF;           /* $00 */
+  work_ram[0xE1A8 + 0x1E2] = (game_addr >> 24) & 0xFF;
+  work_ram[0xE1A8 + 0x1E3] = (game_addr >> 16) & 0xFF;
+  work_ram[0xE1A8 + 0x1E4] = (game_addr >> 8) & 0xFF;
+  work_ram[0xE1A8 + 0x1E5] = game_addr & 0xFF;
 }
 
 /************************************************************
