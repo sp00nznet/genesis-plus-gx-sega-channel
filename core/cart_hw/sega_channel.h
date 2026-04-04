@@ -44,6 +44,12 @@ extern unsigned int mapper_sega_channel_r(unsigned int address);
 /* Per-frame update — populates comm buffer for game availability */
 extern void sega_channel_frame_update(void);
 
+/* Game selection for F5 boot */
+extern uint16 sc_selected_game_id;  /* current game ID for F5 boot */
+extern void sega_channel_select_next(void);
+extern void sega_channel_select_prev(void);
+extern int sega_channel_boot_selected(void);  /* returns 1 on success */
+
 /* Context save/load for state serialization */
 extern int sega_channel_context_save(uint8 *state);
 extern int sega_channel_context_load(uint8 *state);

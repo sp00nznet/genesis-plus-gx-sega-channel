@@ -341,50 +341,37 @@ static int sdl_control_update(SDL_Keycode keystate)
 
       case SDLK_F3:
       {
-        if (config.bios == 0) config.bios = 3;
-        else if (config.bios == 3) config.bios = 1;
+        if (cart.hw.time_w == mapper_sega_channel_w)
+        {
+          sega_channel_select_prev();
+        }
+        else
+        {
+          if (config.bios == 0) config.bios = 3;
+          else if (config.bios == 3) config.bios = 1;
+        }
         break;
       }
 
       case SDLK_F4:
       {
-        if (!turbo_mode) use_sound ^= 1;
+        if (cart.hw.time_w == mapper_sega_channel_w)
+        {
+          sega_channel_select_next();
+        }
+        else
+        {
+          if (!turbo_mode) use_sound ^= 1;
+        }
         break;
       }
 
       case SDLK_F5:
       {
-        /* Sega Channel: Force-boot pre-loaded game.
-         * Copies game ROM from DRAM $200000 to $000000 (overwriting
-         * the menu ROM) then resets. The linear bank mapping after
-         * reset will boot the game. */
-        if (cart.hw.time_w == mapper_sega_channel_w && cart.romsize > 0x200000)
+        /* Sega Channel: Fetch selected game from server and boot it. */
+        if (cart.hw.time_w == mapper_sega_channel_w)
         {
-          uint32 game_size = cart.romsize - 0x200000;
-          fprintf(stderr, "[SEGA CHANNEL] F5: Copying game (%u bytes) from $200000 to $000000\n", game_size);
-
-          /* Copy game data to start of DRAM */
-          memmove(cart.rom, cart.rom + 0x200000, game_size);
-
-          /* Update ROM size to game size */
-          cart.romsize = game_size;
-
-          /* Recalculate ROM mask */
-          {
-            uint32 size = 0x10000;
-            while (cart.romsize > size) size <<= 1;
-            cart.mask = size - 1;
-          }
-
-          /* Clear the Sega Channel mapper so the game runs as a normal cart */
-          cart.hw.time_w = NULL;
-          cart.hw.time_r = NULL;
-          cart.hw.bankshift = 0;
-
-          fprintf(stderr, "[SEGA CHANNEL] Booting game (size=%u, mask=$%06X)\n", cart.romsize, cart.mask);
-
-          /* Hard reset to boot the game */
-          gen_reset(1);
+          sega_channel_boot_selected();
         }
         else
         {

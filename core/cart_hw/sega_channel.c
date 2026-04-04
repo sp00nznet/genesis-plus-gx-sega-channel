@@ -42,6 +42,10 @@ static void sega_channel_sram_write16(unsigned int address, unsigned int data);
 /* Adapter state */
 sega_channel_t sc_adapter;
 
+/* Game selection state */
+uint16 sc_selected_game_id = 1;
+static uint16 sc_max_game_id = 810;
+
 void sega_channel_init(void)
 {
   fprintf(stderr, "[SEGA CHANNEL] Adapter initialized - ROM detected as Sega Channel\n");
@@ -111,56 +115,15 @@ void sega_channel_reset(int hard_reset)
   {
     sega_channel_init_adapter_state();
 
-    /* Try to pre-load a game ROM from the server into DRAM.
-     * This simulates what the cable signal did: filling DRAM with
-     * game data before the user could select anything.
-     * The game is loaded at the end of the menu ROM data.
-     */
+    /* Connect to server (non-blocking — just establishes connection) */
+    if (sc_net_connect())
     {
-      uint32 load_offset = cart.romsize;
-      uint32 rom_bytes;
-
-      if (load_offset < 0x300000)  /* Only if there's room in 4MB DRAM */
-      {
-        fprintf(stderr, "[SEGA CHANNEL] Attempting to pre-load game from server...\n");
-        /* Try game ID 1 as a default. In the future, the web UI will
-         * configure which game IDs map to which menu entries. */
-        rom_bytes = sc_net_fetch_rom(1, cart.rom + load_offset, 0x400000 - load_offset);
-        if (rom_bytes > 0)
-        {
-          fprintf(stderr, "[SEGA CHANNEL] Pre-loaded %u bytes at DRAM $%06X\n", rom_bytes, load_offset);
-          /* Update state block to reflect the loaded game */
-          cart.romsize = load_offset + rom_bytes;
-
-          /* Recalculate ROM mask */
-          {
-            uint32 size = 0x10000;
-            while (cart.romsize > size) size <<= 1;
-            cart.mask = size - 1;
-          }
-
-          /* Re-apply bank mapping with new ROM size */
-          {
-            int j;
-            for (j = 0; j < 6; j++)
-              sega_channel_update_bank(j);
-          }
-
-          /* Update $FF8400 pointer to show game is available */
-          work_ram[0x8400] = (cart.romsize >> 24) & 0xFF;
-          work_ram[0x8401] = (cart.romsize >> 16) & 0xFF;
-          work_ram[0x8402] = (cart.romsize >> 8) & 0xFF;
-          work_ram[0x8403] = cart.romsize & 0xFF;
-          work_ram[0x8404] = (cart.romsize >> 24) & 0xFF;
-          work_ram[0x8405] = (cart.romsize >> 16) & 0xFF;
-          work_ram[0x8406] = (cart.romsize >> 8) & 0xFF;
-          work_ram[0x8407] = cart.romsize & 0xFF;
-        }
-        else
-        {
-          fprintf(stderr, "[SEGA CHANNEL] No server connection or no games available\n");
-        }
-      }
+      fprintf(stderr, "[SEGA CHANNEL] Connected to server at %s:%d\n",
+              sc_net.host, sc_net.port);
+    }
+    else
+    {
+      fprintf(stderr, "[SEGA CHANNEL] No server connection (games can be fetched later with F5)\n");
     }
 
     /* Patch the game selection check at $5CFA to bypass the comm buffer
@@ -602,113 +565,85 @@ static void sega_channel_try_fetch_game(uint16 game_id)
  ************************************************************/
 void sega_channel_frame_update(void)
 {
-  uint32 game_addr;
-
   /* Only active when Sega Channel mapper is loaded */
   if (cart.hw.time_w != mapper_sega_channel_w)
     return;
 
-  /* Check if we have game data loaded beyond the menu ROM. */
-  if (cart.romsize <= 0x200000)
-    return;
+  /* Nothing to do per-frame currently.
+   * Game loading is triggered on-demand via F5 hotkey.
+   * Future: implement the full comm buffer protocol here
+   * for proper menu-driven game downloads. */
+}
 
-  game_addr = 0x200000;
+/************************************************************
+ *  Game selection for F5 boot
+ ************************************************************/
+void sega_channel_select_next(void)
+{
+  sc_selected_game_id++;
+  if (sc_selected_game_id > sc_max_game_id)
+    sc_selected_game_id = 1;
+  fprintf(stderr, "[SEGA CHANNEL] Selected game ID: %d\n", sc_selected_game_id);
+}
 
-  /* The download progress is driven by bit 0 of $2c(a5) in the
-   * bytecode interpreter. The handler at $1302 checks this bit:
-   *   bclr.b #0, $2c(a5)  -- test and clear
-   *   beq    wait          -- if was 0, retry next frame
-   *   continue             -- if was 1, download "complete"
-   *
-   * We need to find A5's value in RAM and set that bit.
-   * A5 typically points to a state block in work_ram.
-   * Common values: $FF8000, $FFE000, etc.
-   *
-   * Rather than guess, scan work_ram for a marker pattern.
-   * The code at $5DB2 does: move.l $8400.w, $56(a5)
-   * So work_ram[$56 + (a5 & 0xFFFF)] should contain the value
-   * that was at $FF8400 (our DRAM pointer = $200000 or $400000).
-   *
-   * Brute force: try setting the completion bit at multiple
-   * possible A5 base offsets.
-   */
+void sega_channel_select_prev(void)
+{
+  if (sc_selected_game_id <= 1)
+    sc_selected_game_id = sc_max_game_id;
+  else
+    sc_selected_game_id--;
+  fprintf(stderr, "[SEGA CHANNEL] Selected game ID: %d\n", sc_selected_game_id);
+}
+
+int sega_channel_boot_selected(void)
+{
+  uint32 rom_bytes;
+  uint32 si;
+  uint32 size;
+
+  fprintf(stderr, "[SEGA CHANNEL] Fetching game ID %d from server...\n", sc_selected_game_id);
+
+  /* Fetch the selected game into a temp area at $200000+ in cart.rom */
+  rom_bytes = sc_net_fetch_rom(sc_selected_game_id,
+                               cart.rom + 0x200000,
+                               MAXROMSIZE - 0x200000);
+
+  if (rom_bytes == 0)
   {
-    static int frame_count = 0;
-    static uint16 a5_offset = 0;
-    frame_count++;
-
-    /* Wait 60 frames (1 second) for the ROM to finish init,
-     * then start signaling download complete every frame. */
-    if (frame_count > 60)
-    {
-      /* Try to find A5 by scanning for our known state value.
-       * $56(a5) should contain the DRAM pointer we wrote to $FF8400.
-       * Search work_ram for the pattern. */
-      if (a5_offset == 0)
-      {
-        uint32 dram_ptr = (work_ram[0x8400] << 24) | (work_ram[0x8401] << 16) |
-                          (work_ram[0x8402] << 8) | work_ram[0x8403];
-        uint16 i;
-        for (i = 0; i < 0xE000; i += 2)
-        {
-          uint32 val = (work_ram[i + 0x56] << 24) | (work_ram[i + 0x57] << 16) |
-                       (work_ram[i + 0x58] << 8) | work_ram[i + 0x59];
-          if (val == dram_ptr && dram_ptr != 0)
-          {
-            a5_offset = i;
-            fprintf(stderr, "[SEGA CHANNEL] Found A5 base: $FF%04X (state[$56]=$%06X matches DRAM ptr)\n",
-                    a5_offset, dram_ptr);
-            break;
-          }
-        }
-
-        if (a5_offset == 0 && frame_count == 120)
-        {
-          fprintf(stderr, "[SEGA CHANNEL] Could not find A5 by scanning, using ROM patch.\n");
-        }
-      }
-
-      if (a5_offset != 0)
-      {
-        /* Set bit 0 of $2c(a5) = download complete */
-        work_ram[a5_offset + 0x2C] |= 0x01;
-      }
-
-      /* Patch the bytecode handler at $1302 to always succeed.
-       * Original: bclr.b #0, $2c(a5) / beq.b $130e (wait)
-       * Patch the beq to NOP so it always falls through to "continue".
-       */
-      /* Byte-swap game data once (needed because GPGX word-swaps ROM
-       * but our network fetch writes raw big-endian data) */
-      if (frame_count == 61)
-      {
-        uint32 swap_start = 0x200000;
-        uint32 swap_end = cart.romsize;
-        uint32 si;
-        for (si = swap_start; si < swap_end; si += 2)
-        {
-          uint8 temp = cart.rom[si];
-          cart.rom[si] = cart.rom[si + 1];
-          cart.rom[si + 1] = temp;
-        }
-        fprintf(stderr, "[SEGA CHANNEL] Byte-swapped game data at $%06X-$%06X\n",
-                swap_start, swap_end);
-      }
-
-      /* NOTE: Do NOT patch the bytecode completion handlers ($1308 etc)
-       * during boot — they are used by the menu's OWN initialization.
-       * Patching them early causes the logo to loop forever.
-       * The F5 force-boot hotkey bypasses the menu entirely instead. */
-    }
+    fprintf(stderr, "[SEGA CHANNEL] Failed to fetch game ID %d\n", sc_selected_game_id);
+    return 0;
   }
 
-  /* Also keep the comm buffer populated */
-  work_ram[0xE1A8 + 0xCC] = 0x01;
-  work_ram[0xE1A8 + 0x1E1] = 0x01;
-  work_ram[0xE1A8 + 0x1E2] = (game_addr >> 24) & 0xFF;
-  work_ram[0xE1A8 + 0x1E3] = (game_addr >> 16) & 0xFF;
-  work_ram[0xE1A8 + 0x1E4] = (game_addr >> 8) & 0xFF;
-  work_ram[0xE1A8 + 0x1E5] = game_addr & 0xFF;
+  fprintf(stderr, "[SEGA CHANNEL] Fetched %u bytes, byte-swapping...\n", rom_bytes);
+
+  /* Byte-swap for GPGX's LSB_FIRST format */
+  for (si = 0x200000; si < 0x200000 + rom_bytes; si += 2)
+  {
+    uint8 temp = cart.rom[si];
+    cart.rom[si] = cart.rom[si + 1];
+    cart.rom[si + 1] = temp;
+  }
+
+  /* Copy game to start of cart.rom */
+  memmove(cart.rom, cart.rom + 0x200000, rom_bytes);
+
+  /* Update ROM size and mask */
+  cart.romsize = rom_bytes;
+  size = 0x10000;
+  while (cart.romsize > size) size <<= 1;
+  cart.mask = size - 1;
+
+  /* Clear Sega Channel mapper so game runs as normal cart */
+  cart.hw.time_w = NULL;
+  cart.hw.time_r = NULL;
+  cart.hw.bankshift = 0;
+
+  fprintf(stderr, "[SEGA CHANNEL] Booting game (size=%u, mask=$%06X)\n",
+          cart.romsize, cart.mask);
+
+  /* Hard reset to boot the game */
+  gen_reset(1);
+  return 1;
 }
 
 /************************************************************
