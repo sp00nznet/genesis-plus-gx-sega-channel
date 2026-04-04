@@ -30,6 +30,7 @@
 /* Forward declarations of static functions */
 static void sega_channel_update_bank(int bank_num);
 static void sega_channel_update_sram_overlay(int enable);
+static void sega_channel_init_adapter_state(void);
 static unsigned int sega_channel_sram_read8(unsigned int address);
 static unsigned int sega_channel_sram_read16(unsigned int address);
 static void sega_channel_sram_write8(unsigned int address, unsigned int data);
@@ -55,7 +56,7 @@ void sega_channel_init(void)
   sc_adapter.status_value = 0;
 }
 
-void sega_channel_reset(void)
+void sega_channel_reset(int hard_reset)
 {
   int i;
 
@@ -78,6 +79,100 @@ void sega_channel_reset(void)
 
   /* Ensure $200000 region is mapped to DRAM (not SRAM) */
   sega_channel_update_sram_overlay(0);
+
+  /* On hard reset (power on), populate the adapter state block in 68K work RAM.
+   * The real adapter hardware writes this before releasing the CPU from reset.
+   * The menu ROM reads these values but never writes them — they come from
+   * the adapter's own initialization of the DRAM contents.
+   *
+   * On soft reset (/VRES from game boot), do NOT overwrite — the game boot
+   * sequence triggers a soft reset after loading game data into DRAM, and
+   * the adapter state block has been updated to reflect the loaded game.
+   *
+   * Memory layout: work_ram[0x8400] = $FF8400 in 68K address space.
+   */
+  if (hard_reset)
+  {
+    sega_channel_init_adapter_state();
+  }
+}
+
+/*
+ * Write the adapter state block into 68K work RAM ($FF8400-$FF841F).
+ *
+ * This simulates what the real adapter hardware does before booting:
+ * it sets up a descriptor block in RAM telling the menu ROM where
+ * data lives in DRAM, how big it is, etc.
+ *
+ * Field map (68K addresses, big-endian):
+ *   $FF8400 (long)  - DRAM data pointer (end of menu ROM data = start of free space)
+ *   $FF8404 (long)  - Total ROM/data size loaded in DRAM
+ *   $FF8408 (long)  - Game data offset (0 = no game loaded)
+ *   $FF840C (word)  - Block size / page count
+ *   $FF840E (long)  - Expected transfer data length
+ *   $FF8412 (word)  - Header source flag (0 = read from DRAM)
+ *   $FF841A (word)  - Current game ID (0 = menu mode)
+ *   $FF841C (byte)  - SRAM write pending flag
+ *   $FF841D (byte)  - SRAM write data byte
+ *   $FF841E (byte)  - Adapter mode (0 = normal)
+ */
+static void sega_channel_init_adapter_state(void)
+{
+  uint32 rom_data_size;
+
+  /* Use actual loaded ROM size, clamped to 4MB DRAM */
+  rom_data_size = cart.romsize;
+  if (rom_data_size > 0x400000)
+    rom_data_size = 0x400000;
+
+  /* $FF8400: DRAM data pointer — points to end of loaded data
+   * This tells the menu ROM where free DRAM starts.
+   * The DRAM fill routine fills from here up to $400000.
+   * The $600C code subtracts $100000 and divides by $F6 to get entry count.
+   */
+  work_ram[0x8400] = (rom_data_size >> 24) & 0xFF;
+  work_ram[0x8401] = (rom_data_size >> 16) & 0xFF;
+  work_ram[0x8402] = (rom_data_size >> 8) & 0xFF;
+  work_ram[0x8403] = rom_data_size & 0xFF;
+
+  /* $FF8404: ROM/data size — compared against $200000 and $300000 */
+  work_ram[0x8404] = (rom_data_size >> 24) & 0xFF;
+  work_ram[0x8405] = (rom_data_size >> 16) & 0xFF;
+  work_ram[0x8406] = (rom_data_size >> 8) & 0xFF;
+  work_ram[0x8407] = rom_data_size & 0xFF;
+
+  /* $FF8408: Game data offset — 0 for menu-only boot */
+  work_ram[0x8408] = 0;
+  work_ram[0x8409] = 0;
+  work_ram[0x840A] = 0;
+  work_ram[0x840B] = 0;
+
+  /* $FF840C: Block count — 0 for initial boot */
+  work_ram[0x840C] = 0;
+  work_ram[0x840D] = 0;
+
+  /* $FF840E: Expected transfer length — 0 for initial boot */
+  work_ram[0x840E] = 0;
+  work_ram[0x840F] = 0;
+  work_ram[0x8410] = 0;
+  work_ram[0x8411] = 0;
+
+  /* $FF8412: Header source flag — 0 = read header from DRAM */
+  work_ram[0x8412] = 0;
+  work_ram[0x8413] = 0;
+
+  /* $FF841A: Game ID — 0 = no game selected (menu mode) */
+  work_ram[0x841A] = 0;
+  work_ram[0x841B] = 0;
+
+  /* $FF841C: SRAM write pending — 0 = no write pending */
+  work_ram[0x841C] = 0;
+
+  /* $FF841D: SRAM write data — 0 */
+  work_ram[0x841D] = 0;
+
+  /* $FF841E: Adapter mode — 0 = normal */
+  work_ram[0x841E] = 0;
 }
 
 /*

@@ -35,7 +35,7 @@ extern sega_channel_t sc_adapter;
 
 /* Initialization */
 extern void sega_channel_init(void);
-extern void sega_channel_reset(void);
+extern void sega_channel_reset(int hard_reset);
 
 /* !TIME signal handlers ($A130xx) */
 extern void mapper_sega_channel_w(unsigned int address, unsigned int data);

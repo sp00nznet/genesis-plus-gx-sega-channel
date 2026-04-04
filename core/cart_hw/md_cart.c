@@ -1038,7 +1038,7 @@ void md_cart_reset(int hard_reset)
   /* Sega Channel adapter */
   if (cart.hw.time_w == mapper_sega_channel_w)
   {
-    sega_channel_reset();
+    sega_channel_reset(hard_reset);
   }
 
   /* MegaSD hardware */
