@@ -47,6 +47,7 @@
 #include "flash_cfi.h"
 #include "yx5200.h"
 #include "megasd.h"
+#include "sega_channel.h"
 
 /* Cart database entry */
 typedef struct
@@ -565,6 +566,16 @@ void md_cart_init(void)
     cart.special |= HW_MEGASD;
     cart.hw.time_w = megasd_rom_mapper_w;
   }
+  else if (strstr(rominfo.domestic,"Sega Channel"))
+  {
+    /* Sega Channel adapter */
+    sega_channel_init();
+    cart.hw.time_w = mapper_sega_channel_w;
+    cart.hw.time_r = mapper_sega_channel_r;
+
+    /* cartridge ROM mapping is reinitialized on /VRES */
+    cart.hw.bankshift = 1;
+  }
   else if (strstr(rominfo.domestic,"SUPER STREET FIGHTER2"))
   {
     /* SSF2 mapper */
@@ -1024,6 +1035,12 @@ void md_cart_reset(int hard_reset)
     }
   }
 
+  /* Sega Channel adapter */
+  if (cart.hw.time_w == mapper_sega_channel_w)
+  {
+    sega_channel_reset();
+  }
+
   /* MegaSD hardware */
   if (cart.special & HW_MEGASD)
   {
@@ -1094,6 +1111,11 @@ int md_cart_context_save(uint8 *state)
       /* SRAM */
       state[bufferptr++] = 0xff;
     }
+    else if (base == sc_adapter.sram)
+    {
+      /* Sega Channel adapter SRAM overlay */
+      state[bufferptr++] = 0xfd;
+    }
     else if (base == boot_rom)
     {
       /* Boot ROM */
@@ -1123,6 +1145,12 @@ int md_cart_context_save(uint8 *state)
     bufferptr += megasd_context_save(&state[bufferptr]);
   }
 
+  /* Sega Channel adapter */
+  if (cart.hw.time_w == mapper_sega_channel_w)
+  {
+    bufferptr += sega_channel_context_save(&state[bufferptr]);
+  }
+
   /* Flash memory hardware */
   if (m68k.memory_map[0x00].read8 == mapper_flash_r8)
   {
@@ -1150,7 +1178,12 @@ int md_cart_context_load(uint8 *state)
     /* get offset */
     offset = state[bufferptr++];
 
-    if (offset == 0xff)
+    if (offset == 0xfd)
+    {
+      /* Sega Channel adapter SRAM overlay (restored by sega_channel_context_load) */
+      continue;
+    }
+    else if (offset == 0xff)
     {
       /* SRAM */
       m68k.memory_map[i].base     = sram.sram;
@@ -1195,6 +1228,12 @@ int md_cart_context_load(uint8 *state)
   if (cart.special & HW_MEGASD)
   {
     bufferptr += megasd_context_load(&state[bufferptr]);
+  }
+
+  /* Sega Channel adapter */
+  if (cart.hw.time_w == mapper_sega_channel_w)
+  {
+    bufferptr += sega_channel_context_load(&state[bufferptr]);
   }
 
   /* Flash memory hardware */
