@@ -157,7 +157,46 @@ void sega_channel_reset(int hard_reset)
        */
       cart.rom[0x5D09] = 0x4E;  /* NOP high byte (68K addr $5D08) */
       cart.rom[0x5D08] = 0x71;  /* NOP low byte  (68K addr $5D09) */
-      fprintf(stderr, "[SEGA CHANNEL] Patched game selection at $5D08 (bypass comm buffer check)\n");
+      fprintf(stderr, "[SEGA CHANNEL] Patched $5D08: bypass comm buffer check\n");
+
+      /* Patch the decompression/serial-receive loop at $40F0.
+       * This function does blocking serial reads to receive compressed
+       * game data from the cable signal. Since we pre-load game data
+       * directly into DRAM, we skip decompression entirely.
+       *
+       * Original: jsr $B60E; jsr $B626; tst.w d0; bne $40F0; moveq #0,d0; unlk a6; rts
+       * Patch to: moveq #0, d0; unlk a6; rts (instant success)
+       *
+       * GPGX byte-swap: 68K addr N -> cart.rom[N^1]
+       */
+      cart.rom[0x40F1] = 0x70;  /* moveq #0, d0 → 7000 */
+      cart.rom[0x40F0] = 0x00;
+      cart.rom[0x40F3] = 0x4E;  /* unlk a6 → 4E5E */
+      cart.rom[0x40F2] = 0x5E;
+      cart.rom[0x40F5] = 0x4E;  /* rts → 4E75 */
+      cart.rom[0x40F4] = 0x75;
+      fprintf(stderr, "[SEGA CHANNEL] Patched $40F0: skip serial decompression\n");
+
+      /* Patch the blocking serial receive function at $B60E.
+       * Original: move.w $e41a.w, d0; cmp.w $e418.w, d0; beq.b $b612
+       * This spins forever when no serial data arrives.
+       * Patch to: moveq #0, d0; rts (return 0 immediately)
+       * 68K addr $B60E: 7000 = moveq #0, d0
+       * 68K addr $B610: 4E75 = rts
+       */
+      cart.rom[0xB60F] = 0x70;  /* moveq #0, d0 */
+      cart.rom[0xB60E] = 0x00;
+      cart.rom[0xB611] = 0x4E;  /* rts */
+      cart.rom[0xB610] = 0x75;
+      fprintf(stderr, "[SEGA CHANNEL] Patched $B60E: non-blocking serial receive\n");
+
+      /* Also patch the serial transmit at $B5F2 which blocks on TX ready.
+       * btst.b #0, $a10019; bne.b $b5f6 — spins until TX ready
+       * Patch to: rts (return immediately, data is "sent")
+       */
+      cart.rom[0xB5F3] = 0x4E;  /* rts */
+      cart.rom[0xB5F2] = 0x75;
+      fprintf(stderr, "[SEGA CHANNEL] Patched $B5F2: non-blocking serial transmit\n");
     }
 
     fprintf(stderr, "[SEGA CHANNEL] Hard reset - adapter state block written to $FF8400\n");
@@ -211,25 +250,14 @@ static void sega_channel_init_adapter_state(void)
   work_ram[0x8406] = (rom_data_size >> 8) & 0xFF;
   work_ram[0x8407] = rom_data_size & 0xFF;
 
-  /* $FF8408: Game data offset — 0 for menu-only boot */
-  work_ram[0x8408] = 0;
-  work_ram[0x8409] = 0;
-  work_ram[0x840A] = 0;
-  work_ram[0x840B] = 0;
-
-  /* $FF840C: Block count — 0 for initial boot */
-  work_ram[0x840C] = 0;
-  work_ram[0x840D] = 0;
-
-  /* $FF840E: Expected transfer length — 0 for initial boot */
-  work_ram[0x840E] = 0;
-  work_ram[0x840F] = 0;
-  work_ram[0x8410] = 0;
-  work_ram[0x8411] = 0;
-
-  /* $FF8412: Header source flag — 0 = read header from DRAM */
-  work_ram[0x8412] = 0;
-  work_ram[0x8413] = 0;
+  /* IMPORTANT: Do NOT write to $FF8408-$FF8411!
+   * These addresses overlap with the bytecode interpreter's state
+   * when A5=$FF83AA:
+   *   $FF8408 = $5E(a5) = bytecode script pointer
+   *   $FF840C = $62(a5) = interpreter state
+   * Writing zeros here destroys the script pointer and breaks the menu.
+   * The ROM's own init code will set these fields correctly.
+   */
 
   /* $FF841A: Game ID — 0 = no game selected (menu mode) */
   work_ram[0x841A] = 0;
@@ -696,6 +724,29 @@ void sega_channel_frame_update(void)
     }
   }
 
+  /* PC sampling: log where the 68K is stuck every 60 frames */
+  if (frame_count > 300 && (frame_count % 60 == 0))
+  {
+    static uint32 last_pc = 0;
+    static int same_count = 0;
+    uint32 cur_pc = m68k.pc;
+    if (cur_pc == last_pc)
+    {
+      same_count++;
+      if (same_count == 3)
+      {
+        fprintf(stderr, "[SEGA CHANNEL] 68K stuck at PC=$%06X for 3+ seconds\n", cur_pc);
+      }
+    }
+    else
+    {
+      if (same_count >= 3)
+        fprintf(stderr, "[SEGA CHANNEL] 68K unstuck, now at PC=$%06X\n", cur_pc);
+      same_count = 0;
+    }
+    last_pc = cur_pc;
+  }
+
   /* Phase 3: After game is loaded, continuously signal availability.
    * Set the completion flag and populate the comm buffer every frame.
    * The bytecode handler at $1302 checks $2c(a5) bit 0:
@@ -720,11 +771,10 @@ void sega_channel_frame_update(void)
     work_ram[0xE1A8 + 0x1E4] = (game_addr >> 8) & 0xFF;
     work_ram[0xE1A8 + 0x1E5] = game_addr & 0xFF;
 
-    /* Also set $FF8400 to point to the game data */
-    work_ram[0x8400] = (game_addr >> 24) & 0xFF;
-    work_ram[0x8401] = (game_addr >> 16) & 0xFF;
-    work_ram[0x8402] = (game_addr >> 8) & 0xFF;
-    work_ram[0x8403] = game_addr & 0xFF;
+    /* NOTE: Do NOT overwrite $FF8400 here — it overlaps with
+     * $56(a5) which the bytecode interpreter uses as state.
+     * The adapter state at $FF8400 was set during init and
+     * the ROM will read it when needed. */
   }
 }
 
