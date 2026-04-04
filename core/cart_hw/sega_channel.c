@@ -569,14 +569,163 @@ static void sega_channel_try_fetch_game(uint16 game_id)
  ************************************************************/
 void sega_channel_frame_update(void)
 {
+  static int frame_count = 0;
+  static uint16 a5_offset = 0;
+  static uint8 game_loaded = 0;
+  uint32 game_addr = 0x200000;
+
   /* Only active when Sega Channel mapper is loaded */
   if (cart.hw.time_w != mapper_sega_channel_w)
+  {
+    frame_count = 0;
+    a5_offset = 0;
+    game_loaded = 0;
     return;
+  }
 
-  /* Nothing to do per-frame currently.
-   * Game loading is triggered on-demand via F5 hotkey.
-   * Future: implement the full comm buffer protocol here
-   * for proper menu-driven game downloads. */
+  frame_count++;
+
+  /* Keep the serial RX buffer non-empty to prevent busy-wait hangs.
+   * The menu ROM's serial receive at $B60E spins until
+   * work_ram[$E41A] (read index) != work_ram[$E418] (write index).
+   * If they're equal, it loops forever waiting for serial data.
+   *
+   * We advance the write index by 1 each frame so there's always
+   * "data" available. The actual data in the RX buffer ($FFE318)
+   * will be zeros, which the menu ROM interprets as idle/no-op
+   * responses from the adapter's tuner.
+   */
+  {
+    uint8 write_idx = work_ram[0xE419];  /* $FFE418 low byte (8-bit index) */
+    uint8 read_idx = work_ram[0xE41B];   /* $FFE41A low byte */
+    if (write_idx == read_idx)
+    {
+      /* Advance write index so RX appears non-empty */
+      work_ram[0xE419] = (write_idx + 1) & 0xFF;
+    }
+  }
+
+  /* Phase 1: Determine A5 base offset in work_ram.
+   * A5 is the bytecode interpreter's state pointer.
+   * For Pacific SoftScape Sega Channel ROMs, A5 = $FF83AA.
+   * We can verify by scanning $56(a5) for the DRAM pointer,
+   * but fallback to the known value if scan fails. */
+  if (a5_offset == 0 && frame_count > 60)
+  {
+    uint32 dram_ptr = (work_ram[0x8400] << 24) | (work_ram[0x8401] << 16) |
+                      (work_ram[0x8402] << 8) | work_ram[0x8403];
+    uint16 i;
+    for (i = 0x8000; i < 0xE000; i += 2)
+    {
+      uint32 val = (work_ram[i + 0x56] << 24) | (work_ram[i + 0x57] << 16) |
+                    (work_ram[i + 0x58] << 8) | work_ram[i + 0x59];
+      if (val == dram_ptr && dram_ptr != 0)
+      {
+        a5_offset = i;
+        fprintf(stderr, "[SEGA CHANNEL] Found A5 base: $FF%04X (by scan)\n", a5_offset);
+        break;
+      }
+    }
+    /* Fallback to known value for Pacific SoftScape ROMs */
+    if (a5_offset == 0 && frame_count > 120)
+    {
+      a5_offset = 0x83AA;
+      fprintf(stderr, "[SEGA CHANNEL] Using default A5 base: $FF83AA\n");
+    }
+  }
+
+  /* Phase 2: After menu init is complete (~5 seconds / 300 frames),
+   * pre-load the selected game into DRAM and start signaling
+   * download completion. The menu's own boot flow will then
+   * read the game address from the comm buffer and boot it.
+   *
+   * We MUST wait for init to finish because the same completion
+   * flag ($2c(a5) bit 0) is used during menu startup. Setting
+   * it too early breaks the init sequence (logo loops forever). */
+  if (frame_count == 300 && !game_loaded)
+  {
+    uint32 rom_bytes;
+    uint32 si;
+
+    fprintf(stderr, "[SEGA CHANNEL] Pre-loading game ID %d for menu download...\n",
+            sc_selected_game_id);
+
+    rom_bytes = sc_net_fetch_rom(sc_selected_game_id,
+                                 cart.rom + game_addr,
+                                 MAXROMSIZE - game_addr);
+    if (rom_bytes > 0)
+    {
+      /* Byte-swap for GPGX LSB_FIRST */
+      for (si = game_addr; si < game_addr + rom_bytes; si += 2)
+      {
+        uint8 temp = cart.rom[si];
+        cart.rom[si] = cart.rom[si + 1];
+        cart.rom[si + 1] = temp;
+      }
+
+      /* Update ROM size to include the game data */
+      if (game_addr + rom_bytes > cart.romsize)
+      {
+        uint32 size;
+        cart.romsize = game_addr + rom_bytes;
+        size = 0x10000;
+        while (cart.romsize > size) size <<= 1;
+        cart.mask = size - 1;
+      }
+
+      /* Refresh bank mappings */
+      {
+        int j;
+        for (j = 0; j < 6; j++)
+          sega_channel_update_bank(j);
+      }
+
+      game_loaded = 1;
+      fprintf(stderr, "[SEGA CHANNEL] Game loaded at DRAM $%06X (%u bytes)\n",
+              game_addr, rom_bytes);
+    }
+    else
+    {
+      fprintf(stderr, "[SEGA CHANNEL] Failed to fetch game from server\n");
+    }
+
+    /* Save menu ROM for Backspace restore */
+    if (!sc_saved_menu_rom)
+    {
+      sega_channel_save_menu_rom();
+    }
+  }
+
+  /* Phase 3: After game is loaded, continuously signal availability.
+   * Set the completion flag and populate the comm buffer every frame.
+   * The bytecode handler at $1302 checks $2c(a5) bit 0:
+   *   bclr.b #0, $2c(a5)  — test-and-clear
+   *   beq wait             — if was 0, retry next frame
+   *   continue             — if was 1, proceed with boot
+   *
+   * We set it every frame so whenever the handler runs, it finds it set. */
+  if (game_loaded && a5_offset != 0 && frame_count > 300)
+  {
+    /* Set completion flag: $2c(a5) bit 0 */
+    work_ram[a5_offset + 0x2C] |= 0x01;
+
+    /* Populate comm buffer with game address.
+     * buffer[$CC]    = 0x01 (game available)
+     * buffer[$1E1]   = game slot (non-zero, non-$FF)
+     * buffer[$1E2-5] = 32-bit DRAM address */
+    work_ram[0xE1A8 + 0xCC]  = 0x01;
+    work_ram[0xE1A8 + 0x1E1] = 0x01;
+    work_ram[0xE1A8 + 0x1E2] = (game_addr >> 24) & 0xFF;
+    work_ram[0xE1A8 + 0x1E3] = (game_addr >> 16) & 0xFF;
+    work_ram[0xE1A8 + 0x1E4] = (game_addr >> 8) & 0xFF;
+    work_ram[0xE1A8 + 0x1E5] = game_addr & 0xFF;
+
+    /* Also set $FF8400 to point to the game data */
+    work_ram[0x8400] = (game_addr >> 24) & 0xFF;
+    work_ram[0x8401] = (game_addr >> 16) & 0xFF;
+    work_ram[0x8402] = (game_addr >> 8) & 0xFF;
+    work_ram[0x8403] = game_addr & 0xFF;
+  }
 }
 
 /************************************************************
