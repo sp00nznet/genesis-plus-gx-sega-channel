@@ -343,7 +343,8 @@ static int sdl_control_update(SDL_Keycode keystate)
       {
         if (cart.hw.time_w == mapper_sega_channel_w)
         {
-          sega_channel_select_prev();
+          int step = (SDL_GetModState() & KMOD_SHIFT) ? 50 : 1;
+          sega_channel_select_prev(step);
         }
         else
         {
@@ -357,7 +358,8 @@ static int sdl_control_update(SDL_Keycode keystate)
       {
         if (cart.hw.time_w == mapper_sega_channel_w)
         {
-          sega_channel_select_next();
+          int step = (SDL_GetModState() & KMOD_SHIFT) ? 50 : 1;
+          sega_channel_select_next(step);
         }
         else
         {
@@ -499,6 +501,13 @@ static int sdl_control_update(SDL_Keycode keystate)
         {
           joynum = (joynum + 1) % MAX_DEVICES;
         }
+        break;
+      }
+
+      case SDLK_BACKSPACE:
+      {
+        /* Return to Sega Channel menu */
+        sega_channel_restore_menu_rom();
         break;
       }
 

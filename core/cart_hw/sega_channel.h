@@ -46,9 +46,14 @@ extern void sega_channel_frame_update(void);
 
 /* Game selection for F5 boot */
 extern uint16 sc_selected_game_id;  /* current game ID for F5 boot */
-extern void sega_channel_select_next(void);
-extern void sega_channel_select_prev(void);
+extern void sega_channel_select_next(int step);
+extern void sega_channel_select_prev(int step);
+extern void sega_channel_select_set(uint16 id);
 extern int sega_channel_boot_selected(void);  /* returns 1 on success */
+
+/* Save/restore menu ROM for returning to SC menu */
+extern void sega_channel_save_menu_rom(void);
+extern int sega_channel_restore_menu_rom(void);
 
 /* Context save/load for state serialization */
 extern int sega_channel_context_save(uint8 *state);

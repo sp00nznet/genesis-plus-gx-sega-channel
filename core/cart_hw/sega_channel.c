@@ -46,6 +46,10 @@ sega_channel_t sc_adapter;
 uint16 sc_selected_game_id = 1;
 static uint16 sc_max_game_id = 810;
 
+/* Saved menu ROM for restore after game play */
+static uint8 *sc_saved_menu_rom = NULL;
+static uint32 sc_saved_menu_size = 0;
+
 void sega_channel_init(void)
 {
   fprintf(stderr, "[SEGA CHANNEL] Adapter initialized - ROM detected as Sega Channel\n");
@@ -578,21 +582,28 @@ void sega_channel_frame_update(void)
 /************************************************************
  *  Game selection for F5 boot
  ************************************************************/
-void sega_channel_select_next(void)
+void sega_channel_select_next(int step)
 {
-  sc_selected_game_id++;
+  sc_selected_game_id += step;
   if (sc_selected_game_id > sc_max_game_id)
     sc_selected_game_id = 1;
-  fprintf(stderr, "[SEGA CHANNEL] Selected game ID: %d\n", sc_selected_game_id);
+  fprintf(stderr, "[SEGA CHANNEL] Selected game ID: %d  (F5 to boot)\n", sc_selected_game_id);
 }
 
-void sega_channel_select_prev(void)
+void sega_channel_select_prev(int step)
 {
-  if (sc_selected_game_id <= 1)
+  if (sc_selected_game_id <= step)
     sc_selected_game_id = sc_max_game_id;
   else
-    sc_selected_game_id--;
-  fprintf(stderr, "[SEGA CHANNEL] Selected game ID: %d\n", sc_selected_game_id);
+    sc_selected_game_id -= step;
+  fprintf(stderr, "[SEGA CHANNEL] Selected game ID: %d  (F5 to boot)\n", sc_selected_game_id);
+}
+
+void sega_channel_select_set(uint16 id)
+{
+  if (id >= 1 && id <= sc_max_game_id)
+    sc_selected_game_id = id;
+  fprintf(stderr, "[SEGA CHANNEL] Selected game ID: %d  (F5 to boot)\n", sc_selected_game_id);
 }
 
 int sega_channel_boot_selected(void)
@@ -602,6 +613,12 @@ int sega_channel_boot_selected(void)
   uint32 size;
 
   fprintf(stderr, "[SEGA CHANNEL] Fetching game ID %d from server...\n", sc_selected_game_id);
+
+  /* Save menu ROM so we can restore later (F1) */
+  if (!sc_saved_menu_rom)
+  {
+    sega_channel_save_menu_rom();
+  }
 
   /* Fetch the selected game into a temp area at $200000+ in cart.rom */
   rom_bytes = sc_net_fetch_rom(sc_selected_game_id,
@@ -642,6 +659,56 @@ int sega_channel_boot_selected(void)
           cart.romsize, cart.mask);
 
   /* Hard reset to boot the game */
+  gen_reset(1);
+  return 1;
+}
+
+/************************************************************
+ *  Menu ROM save/restore
+ ************************************************************/
+void sega_channel_save_menu_rom(void)
+{
+  if (sc_saved_menu_rom)
+  {
+    free(sc_saved_menu_rom);
+    sc_saved_menu_rom = NULL;
+  }
+  sc_saved_menu_size = cart.romsize;
+  sc_saved_menu_rom = (uint8 *)malloc(sc_saved_menu_size);
+  if (sc_saved_menu_rom)
+  {
+    memcpy(sc_saved_menu_rom, cart.rom, sc_saved_menu_size);
+    fprintf(stderr, "[SEGA CHANNEL] Saved menu ROM (%u bytes)\n", sc_saved_menu_size);
+  }
+}
+
+int sega_channel_restore_menu_rom(void)
+{
+  uint32 size;
+
+  if (!sc_saved_menu_rom || sc_saved_menu_size == 0)
+  {
+    fprintf(stderr, "[SEGA CHANNEL] No saved menu ROM to restore\n");
+    return 0;
+  }
+
+  /* Restore the menu ROM */
+  memcpy(cart.rom, sc_saved_menu_rom, sc_saved_menu_size);
+  cart.romsize = sc_saved_menu_size;
+
+  /* Recalculate mask */
+  size = 0x10000;
+  while (cart.romsize > size) size <<= 1;
+  cart.mask = size - 1;
+
+  /* Re-enable the SC mapper */
+  cart.hw.time_w = mapper_sega_channel_w;
+  cart.hw.time_r = mapper_sega_channel_r;
+  cart.hw.bankshift = 1;
+
+  fprintf(stderr, "[SEGA CHANNEL] Restored menu ROM (%u bytes), resetting...\n", sc_saved_menu_size);
+
+  /* Hard reset to reboot SC menu */
   gen_reset(1);
   return 1;
 }
