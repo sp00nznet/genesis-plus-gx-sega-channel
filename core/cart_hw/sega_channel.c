@@ -110,6 +110,59 @@ void sega_channel_reset(int hard_reset)
   if (hard_reset)
   {
     sega_channel_init_adapter_state();
+
+    /* Try to pre-load a game ROM from the server into DRAM.
+     * This simulates what the cable signal did: filling DRAM with
+     * game data before the user could select anything.
+     * The game is loaded at the end of the menu ROM data.
+     */
+    {
+      uint32 load_offset = cart.romsize;
+      uint32 rom_bytes;
+
+      if (load_offset < 0x300000)  /* Only if there's room in 4MB DRAM */
+      {
+        fprintf(stderr, "[SEGA CHANNEL] Attempting to pre-load game from server...\n");
+        /* Try game ID 1 as a default. In the future, the web UI will
+         * configure which game IDs map to which menu entries. */
+        rom_bytes = sc_net_fetch_rom(1, cart.rom + load_offset, 0x400000 - load_offset);
+        if (rom_bytes > 0)
+        {
+          fprintf(stderr, "[SEGA CHANNEL] Pre-loaded %u bytes at DRAM $%06X\n", rom_bytes, load_offset);
+          /* Update state block to reflect the loaded game */
+          cart.romsize = load_offset + rom_bytes;
+
+          /* Recalculate ROM mask */
+          {
+            uint32 size = 0x10000;
+            while (cart.romsize > size) size <<= 1;
+            cart.mask = size - 1;
+          }
+
+          /* Re-apply bank mapping with new ROM size */
+          {
+            int j;
+            for (j = 0; j < 6; j++)
+              sega_channel_update_bank(j);
+          }
+
+          /* Update $FF8400 pointer to show game is available */
+          work_ram[0x8400] = (cart.romsize >> 24) & 0xFF;
+          work_ram[0x8401] = (cart.romsize >> 16) & 0xFF;
+          work_ram[0x8402] = (cart.romsize >> 8) & 0xFF;
+          work_ram[0x8403] = cart.romsize & 0xFF;
+          work_ram[0x8404] = (cart.romsize >> 24) & 0xFF;
+          work_ram[0x8405] = (cart.romsize >> 16) & 0xFF;
+          work_ram[0x8406] = (cart.romsize >> 8) & 0xFF;
+          work_ram[0x8407] = cart.romsize & 0xFF;
+        }
+        else
+        {
+          fprintf(stderr, "[SEGA CHANNEL] No server connection or no games available\n");
+        }
+      }
+    }
+
     fprintf(stderr, "[SEGA CHANNEL] Hard reset - adapter state block written to $FF8400\n");
     fprintf(stderr, "[SEGA CHANNEL]   DRAM ptr=$%06X  ROM size=$%06X\n",
             (work_ram[0x8400]<<24)|(work_ram[0x8401]<<16)|(work_ram[0x8402]<<8)|work_ram[0x8403],
@@ -292,6 +345,7 @@ void mapper_sega_channel_w(unsigned int address, unsigned int data)
   if (address >= 0xA130F0 && address <= 0xA130FA)
   {
     bank_num = (address - 0xA130F0) >> 1; /* 0-5 */
+    fprintf(stderr, "[SEGA CHANNEL] Bank reg %d = %d (addr=$%06X)\n", bank_num, data & 0xFF, address);
 
     if (bank_num == 0)
     {
@@ -333,15 +387,11 @@ void mapper_sega_channel_w(unsigned int address, unsigned int data)
   /* Data transfer port: $A13040 */
   if ((address & 0xFFFFFE) == 0xA13040)
   {
-    /* Check if this is the start of a game data transfer.
-     * The menu ROM writes game ID to $FF841A before starting
-     * the transfer. If we see a non-zero game ID and the data
-     * port write counter is 0, this is a new transfer — try to
-     * fetch the ROM from the server.
-     */
+    /* Check if this is the start of a game data transfer. */
     if (sc_adapter.data_port_addr == 0)
     {
       uint16 game_id = (work_ram[0x841A] << 8) | work_ram[0x841B];
+      fprintf(stderr, "[SEGA CHANNEL] Data port write - game_id=$%04X\n", game_id);
       if (game_id != 0)
       {
         sega_channel_try_fetch_game(game_id);
