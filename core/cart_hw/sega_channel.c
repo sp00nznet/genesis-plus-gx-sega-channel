@@ -678,48 +678,27 @@ void sega_channel_frame_update(void)
        * Original: bclr.b #0, $2c(a5) / beq.b $130e (wait)
        * Patch the beq to NOP so it always falls through to "continue".
        */
+      /* Byte-swap game data once (needed because GPGX word-swaps ROM
+       * but our network fetch writes raw big-endian data) */
       if (frame_count == 61)
       {
-        /* The pre-loaded game data was written to cart.rom AFTER
-         * the ROM byte-swap, so the game data is in file order (big-endian).
-         * We need to byte-swap it to match GPGX's LSB_FIRST format.
-         */
+        uint32 swap_start = 0x200000;
+        uint32 swap_end = cart.romsize;
+        uint32 si;
+        for (si = swap_start; si < swap_end; si += 2)
         {
-          uint32 swap_start = 0x200000;
-          uint32 swap_end = cart.romsize;
-          uint32 si;
-          for (si = swap_start; si < swap_end; si += 2)
-          {
-            uint8 temp = cart.rom[si];
-            cart.rom[si] = cart.rom[si + 1];
-            cart.rom[si + 1] = temp;
-          }
-          fprintf(stderr, "[SEGA CHANNEL] Byte-swapped game data at $%06X-$%06X for LSB_FIRST\n",
-                  swap_start, swap_end);
+          uint8 temp = cart.rom[si];
+          cart.rom[si] = cart.rom[si + 1];
+          cart.rom[si + 1] = temp;
         }
-
-        /* Patch all download completion wait handlers.
-         * GPGX word-swaps ROM: 68K addr N → cart.rom[N^1]
-         * beq.b (67 xx) -> NOP (4E 71)
-         */
-        cart.rom[0x1309] = 0x4E; cart.rom[0x1308] = 0x71;  /* $1308 */
-        cart.rom[0x132F] = 0x4E; cart.rom[0x132E] = 0x71;  /* $132E */
-        cart.rom[0x1385] = 0x4E; cart.rom[0x1384] = 0x71;  /* $1384 */
-        fprintf(stderr, "[SEGA CHANNEL] Patched download wait handlers\n");
-
-        /* Also set up bank 0 to point to the game data.
-         * When the game boot sequence at $5C02 runs, it copies from
-         * $FF8400 (the adapter state pointer). Set $FF8400 to point
-         * to the game data at $200000.
-         * But the REAL fix is making $FF8400 point to a valid game
-         * header that the boot code can use.
-         */
-        work_ram[0x8400] = 0x00;
-        work_ram[0x8401] = 0x20;
-        work_ram[0x8402] = 0x00;
-        work_ram[0x8403] = 0x00;
-        fprintf(stderr, "[SEGA CHANNEL] Set $FF8400 = $200000 (game data location)\n");
+        fprintf(stderr, "[SEGA CHANNEL] Byte-swapped game data at $%06X-$%06X\n",
+                swap_start, swap_end);
       }
+
+      /* NOTE: Do NOT patch the bytecode completion handlers ($1308 etc)
+       * during boot — they are used by the menu's OWN initialization.
+       * Patching them early causes the logo to loop forever.
+       * The F5 force-boot hotkey bypasses the menu entirely instead. */
     }
   }
 
