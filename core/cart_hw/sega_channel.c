@@ -24,13 +24,16 @@
  *
  ****************************************************************************************/
 
+#include <stdlib.h>
 #include "shared.h"
 #include "sega_channel.h"
+#include "sc_net.h"
 
 /* Forward declarations of static functions */
 static void sega_channel_update_bank(int bank_num);
 static void sega_channel_update_sram_overlay(int enable);
 static void sega_channel_init_adapter_state(void);
+static void sega_channel_try_fetch_game(uint16 game_id);
 static unsigned int sega_channel_sram_read8(unsigned int address);
 static unsigned int sega_channel_sram_read16(unsigned int address);
 static void sega_channel_sram_write8(unsigned int address, unsigned int data);
@@ -54,6 +57,18 @@ void sega_channel_init(void)
   sc_adapter.sram_mode = 0;
   sc_adapter.data_port_addr = 0;
   sc_adapter.status_value = 0;
+
+  /* Initialize network connection to backend server.
+   * Host/port can be overridden via environment variables:
+   *   SC_SERVER_HOST (default: 127.0.0.1)
+   *   SC_SERVER_PORT (default: 7654)
+   */
+  {
+    const char *host = getenv("SC_SERVER_HOST");
+    const char *port_str = getenv("SC_SERVER_PORT");
+    int port = port_str ? atoi(port_str) : SC_DEFAULT_PORT;
+    sc_net_init(host, port);
+  }
 }
 
 void sega_channel_reset(int hard_reset)
@@ -313,6 +328,21 @@ void mapper_sega_channel_w(unsigned int address, unsigned int data)
   /* Data transfer port: $A13040 */
   if ((address & 0xFFFFFE) == 0xA13040)
   {
+    /* Check if this is the start of a game data transfer.
+     * The menu ROM writes game ID to $FF841A before starting
+     * the transfer. If we see a non-zero game ID and the data
+     * port write counter is 0, this is a new transfer — try to
+     * fetch the ROM from the server.
+     */
+    if (sc_adapter.data_port_addr == 0)
+    {
+      uint16 game_id = (work_ram[0x841A] << 8) | work_ram[0x841B];
+      if (game_id != 0)
+      {
+        sega_channel_try_fetch_game(game_id);
+      }
+    }
+
     /* Write word to DRAM at current data port position */
     if (sc_adapter.data_port_addr + 1 < cart.romsize)
     {
@@ -383,6 +413,87 @@ unsigned int mapper_sega_channel_r(unsigned int address)
   }
 
   return 0xFF;
+}
+
+/************************************************************
+ *  Network game loading
+ *
+ *  When the menu ROM selects a game, we intercept and fetch
+ *  the ROM from the backend server. The interception happens
+ *  when the game boot sequence at $5C02 reads the game ID
+ *  from $FF841A — at that point we detect a non-zero game ID
+ *  has been written and fetch the ROM data.
+ *
+ *  The fetch is triggered from the data port write handler:
+ *  the transfer routine at $FAE8 sets up bank registers and
+ *  starts writing through $A13040. When we see the first
+ *  data port write after a game selection, we know the menu
+ *  ROM is trying to load a game, so we fetch it from the server
+ *  and pre-fill the DRAM region the transfer expects to read from.
+ ************************************************************/
+static void sega_channel_try_fetch_game(uint16 game_id)
+{
+  uint32 rom_size;
+  uint32 load_addr;
+  int i;
+
+  if (game_id == 0)
+    return;
+
+  /* Fetch the ROM from the server into DRAM.
+   * Place it after the menu ROM data, starting at the address
+   * indicated by $FF8400 (DRAM data pointer).
+   */
+  load_addr = (work_ram[0x8400] << 24) | (work_ram[0x8401] << 16) |
+              (work_ram[0x8402] << 8) | work_ram[0x8403];
+
+  /* Ensure load address is within DRAM bounds */
+  if (load_addr >= 0x400000)
+    load_addr = 0x200000; /* fallback: load after 2MB mark */
+
+  rom_size = sc_net_fetch_rom(game_id,
+                              cart.rom + load_addr,
+                              0x400000 - load_addr);
+
+  if (rom_size > 0)
+  {
+    /* Update the adapter state to reflect the loaded game */
+    uint32 new_end = load_addr + rom_size;
+
+    /* $FF8400: update DRAM pointer to end of loaded data */
+    work_ram[0x8400] = (new_end >> 24) & 0xFF;
+    work_ram[0x8401] = (new_end >> 16) & 0xFF;
+    work_ram[0x8402] = (new_end >> 8) & 0xFF;
+    work_ram[0x8403] = new_end & 0xFF;
+
+    /* $FF8404: update size */
+    work_ram[0x8404] = (new_end >> 24) & 0xFF;
+    work_ram[0x8405] = (new_end >> 16) & 0xFF;
+    work_ram[0x8406] = (new_end >> 8) & 0xFF;
+    work_ram[0x8407] = new_end & 0xFF;
+
+    /* $FF8408: game data offset */
+    work_ram[0x8408] = (load_addr >> 24) & 0xFF;
+    work_ram[0x8409] = (load_addr >> 16) & 0xFF;
+    work_ram[0x840A] = (load_addr >> 8) & 0xFF;
+    work_ram[0x840B] = load_addr & 0xFF;
+
+    /* $FF840E: game data size */
+    work_ram[0x840E] = (rom_size >> 24) & 0xFF;
+    work_ram[0x840F] = (rom_size >> 16) & 0xFF;
+    work_ram[0x8410] = (rom_size >> 8) & 0xFF;
+    work_ram[0x8411] = rom_size & 0xFF;
+
+    /* $FF841A: game ID */
+    work_ram[0x841A] = (game_id >> 8) & 0xFF;
+    work_ram[0x841B] = game_id & 0xFF;
+
+    /* Refresh memory map so the new ROM data is visible */
+    for (i = 0; i < 6; i++)
+    {
+      sega_channel_update_bank(i);
+    }
+  }
 }
 
 /************************************************************
