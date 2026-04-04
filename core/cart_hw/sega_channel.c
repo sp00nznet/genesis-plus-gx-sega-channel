@@ -662,6 +662,47 @@ void sega_channel_frame_update(void)
     }
   }
 
+  /* Phase 1.5: Find real A5 by looking for non-zero script pointer.
+   * The ROM sets A5 during init. We scan for the pattern where
+   * $5E(a5) contains a valid code pointer ($0000xxxx range). */
+  if (a5_offset == 0x83AA && frame_count == 200)
+  {
+    /* Check if our assumed A5 is right */
+    uint32 sp = (work_ram[0x83AA + 0x5E] << 24) | (work_ram[0x83AA + 0x5F] << 16) |
+                (work_ram[0x83AA + 0x60] << 8) | work_ram[0x83AA + 0x61];
+    if (sp == 0)
+    {
+      /* A5=$FF83AA is wrong. Scan for the real A5 by finding
+       * where $5E(offset) contains a valid ROM pointer. */
+      uint16 i;
+      fprintf(stderr, "[SEGA CHANNEL] A5=$FF83AA has null script ptr, scanning...\n");
+      for (i = 0x0000; i < 0xE000; i += 2)
+      {
+        uint32 val = (work_ram[i + 0x5E] << 24) | (work_ram[i + 0x5F] << 16) |
+                      (work_ram[i + 0x60] << 8) | work_ram[i + 0x61];
+        /* Valid script pointer: in ROM code area ($0000-$FFFF) */
+        if (val >= 0x1000 && val < 0x20000)
+        {
+          a5_offset = i;
+          fprintf(stderr, "[SEGA CHANNEL] Found real A5 base: $FF%04X (script=$%06X)\n",
+                  a5_offset, val);
+          /* Also report what $56(a5) and $FF8400 look like */
+          {
+            uint32 dram = (work_ram[i + 0x56] << 24) | (work_ram[i + 0x57] << 16) |
+                          (work_ram[i + 0x58] << 8) | work_ram[i + 0x59];
+            fprintf(stderr, "[SEGA CHANNEL]   $56(a5)=$%08X  $2C(a5)=%02X\n",
+                    dram, work_ram[i + 0x2C]);
+          }
+          break;
+        }
+      }
+      if (a5_offset == 0x83AA)
+      {
+        fprintf(stderr, "[SEGA CHANNEL] Could not find A5 by scanning. Script may not be running.\n");
+      }
+    }
+  }
+
   /* Phase 2: After menu init is complete (~5 seconds / 300 frames),
    * pre-load the selected game into DRAM and start signaling
    * download completion. The menu's own boot flow will then
@@ -724,27 +765,22 @@ void sega_channel_frame_update(void)
     }
   }
 
-  /* PC sampling: log where the 68K is stuck every 60 frames */
-  if (frame_count > 300 && (frame_count % 60 == 0))
+  /* State monitoring: dump key state every 2 sec after frame 300 */
+  if (frame_count > 300 && (frame_count % 120 == 0))
   {
-    static uint32 last_pc = 0;
-    static int same_count = 0;
-    uint32 cur_pc = m68k.pc;
-    if (cur_pc == last_pc)
+    static int dump_count = 0;
+    if (dump_count < 10)
     {
-      same_count++;
-      if (same_count == 3)
-      {
-        fprintf(stderr, "[SEGA CHANNEL] 68K stuck at PC=$%06X for 3+ seconds\n", cur_pc);
-      }
+      uint32 a5v = a5_offset;
+      uint32 script = (work_ram[a5v + 0x5E] << 24) | (work_ram[a5v + 0x5F] << 16) |
+                      (work_ram[a5v + 0x60] << 8) | work_ram[a5v + 0x61];
+      uint32 dram = (work_ram[a5v + 0x56] << 24) | (work_ram[a5v + 0x57] << 16) |
+                    (work_ram[a5v + 0x58] << 8) | work_ram[a5v + 0x59];
+      fprintf(stderr, "[SEGA CHANNEL] frame=%d PC=$%06X A5=$FF%04X\n", frame_count, m68k.pc, a5v);
+      fprintf(stderr, "  $2C=%02X $56(dram)=$%06X $5E(script)=$%06X\n",
+              work_ram[a5v + 0x2C], dram, script);
+      dump_count++;
     }
-    else
-    {
-      if (same_count >= 3)
-        fprintf(stderr, "[SEGA CHANNEL] 68K unstuck, now at PC=$%06X\n", cur_pc);
-      same_count = 0;
-    }
-    last_pc = cur_pc;
   }
 
   /* Phase 3: After game is loaded, continuously signal availability.
