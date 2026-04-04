@@ -30,15 +30,19 @@
 
 NAME	  = gen_sdl2
 
+export TMPDIR = D:/tmp
+export TMP = D:/tmp
+export TEMP = D:/tmp
+
 CC        = gcc
-CFLAGS    = `sdl2-config --cflags` -march=native -O6 -fomit-frame-pointer -Wall -Wno-strict-aliasing -std=c99 -pedantic-errors
+CFLAGS    = `sdl2-config --cflags` -march=native -O2 -fomit-frame-pointer -Wall -Wno-strict-aliasing -std=c99
 #-g -ggdb -pg
 #-fomit-frame-pointer
 #LDFLAGS   = -pg
 DEFINES   = -DLSB_FIRST -DUSE_16BPP_RENDERING -DUSE_LIBTREMOR -DUSE_LIBCHDR -DMAXROMSIZE=33554432 -DHAVE_YM3438_CORE -DHAVE_OPLL_CORE -DENABLE_SUB_68K_ADDRESS_ERROR_EXCEPTIONS -DZ7_ST -DZSTD_DISABLE_ASM
 
 
-ifneq ($(OS),Windows_NT)
+ifeq ($(shell uname -o 2>/dev/null),GNU/Linux)
 DEFINES += -DHAVE_ALLOCA_H
 endif
 
@@ -52,7 +56,7 @@ endif
 
 SRCDIR    = ../core
 INCLUDES  = -I$(SRCDIR) -I$(SRCDIR)/z80 -I$(SRCDIR)/m68k -I$(SRCDIR)/sound -I$(SRCDIR)/sound/minimp3 -I$(SRCDIR)/sound/tremor -I$(SRCDIR)/input_hw -I$(SRCDIR)/cart_hw -I$(SRCDIR)/cart_hw/svp -I$(SRCDIR)/cd_hw -I$(SRCDIR)/ntsc -I$(SRCDIR)/../sdl -I$(SRCDIR)/../sdl/sdl2
-LIBS	  = `sdl2-config --libs` -lz -lm
+LIBS	  = `sdl2-config --libs` -lz -lm -lws2_32
 
 CHDLIBDIR = $(SRCDIR)/cd_hw/libchdr
 INCLUDES += -I$(CHDLIBDIR)/include -I$(CHDLIBDIR)/deps/lzma-24.05/include
