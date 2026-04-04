@@ -163,6 +163,35 @@ void sega_channel_reset(int hard_reset)
       }
     }
 
+    /* Patch the game selection check at $5CFA to bypass the comm buffer
+     * protocol and directly use our pre-loaded game address.
+     *
+     * Original code at $5CFA:
+     *   move.w #$cc, -(a7)     ; 3F3C 00CC
+     *   bsr.w  $569e           ; 6100 F99E
+     *   addq.w #2, a7          ; 544F
+     *   cmpi.b #1, d0          ; 0C00 0001
+     *   bne.b  $5d1a           ; 6610
+     *
+     * We patch cmpi.b #1,d0 / bne to always fall through (nop the branch):
+     *   At $5D08 (the bne.b): replace 6610 with 4E71 4E71 (two nops)
+     *   At $5D14 (cmpi.b #$ff / bne after read_at $1E1): replace 6602 with 4E71
+     *
+     * This makes the menu ROM always proceed as if the comm buffer
+     * said "game ready". It will then read the DRAM address from
+     * the comm buffer slots we populate.
+     */
+    if (cart.romsize > 0x5D1A)
+    {
+      /* Patch: bne.b $5d1a -> nop (skip "buffer[$CC] != 1" check) */
+      cart.rom[0x5D08] = 0x4E;  /* NOP */
+      cart.rom[0x5D09] = 0x71;
+      /* Patch: bne.b after $FF check -> nop (skip "buffer[$1E1] == $FF" check) */
+      cart.rom[0x5D18] = 0x4E;  /* NOP */
+      cart.rom[0x5D19] = 0x71;
+      fprintf(stderr, "[SEGA CHANNEL] Patched game selection at $5D08/$5D18 (bypass comm buffer check)\n");
+    }
+
     fprintf(stderr, "[SEGA CHANNEL] Hard reset - adapter state block written to $FF8400\n");
     fprintf(stderr, "[SEGA CHANNEL]   DRAM ptr=$%06X  ROM size=$%06X\n",
             (work_ram[0x8400]<<24)|(work_ram[0x8401]<<16)|(work_ram[0x8402]<<8)|work_ram[0x8403],
@@ -549,6 +578,76 @@ static void sega_channel_try_fetch_game(uint16 game_id)
       sega_channel_update_bank(i);
     }
   }
+}
+
+/************************************************************
+ *  Per-frame comm buffer update
+ *
+ *  The Sega Channel adapter continuously updates the comm buffer
+ *  ($FFE1A8 in 68K work RAM) to indicate which games are available
+ *  in DRAM. The menu ROM polls these values when the user selects
+ *  a game.
+ *
+ *  We write the values every frame because:
+ *  1. The ROM's init code clears work_ram on boot
+ *  2. The menu ROM may clear comm buffer slots during operation
+ *  3. The original adapter updated continuously from cable signal
+ *
+ *  Comm buffer layout (offsets from $FFE1A8):
+ *    $CC     = command byte (1 = game data available)
+ *    $1E1    = game slot index (non-zero, non-$FF)
+ *    $1E2-5  = 32-bit DRAM address of game data (big-endian,
+ *              read via 4x read_next with ror.l #8 reconstruction)
+ ************************************************************/
+void sega_channel_frame_update(void)
+{
+  uint32 game_addr;
+
+  /* Only active when Sega Channel mapper is loaded */
+  if (cart.hw.time_w != mapper_sega_channel_w)
+    return;
+
+  /* Check if we have game data loaded beyond the menu ROM.
+   * The menu ROM occupies 0-$1FFFFF (2MB). If cart.romsize > $200000,
+   * there's game data at $200000+.
+   */
+  if (cart.romsize <= 0x200000)
+    return;
+
+  game_addr = 0x200000;  /* Where we loaded the game in DRAM */
+
+  /* Write comm buffer values to work_ram.
+   * $FFE1A8 + offset = work_ram[0xE1A8 + offset]
+   */
+
+  /* buffer[$CC] = 1 (game available) */
+  if (work_ram[0xE1A8 + 0xCC] != 0x01)
+  {
+    static int log_count = 0;
+    if (log_count < 5)
+    {
+      fprintf(stderr, "[SEGA CHANNEL] Setting comm buffer: game ready at $%06X (was %02X)\n",
+              game_addr, work_ram[0xE1A8 + 0xCC]);
+      log_count++;
+    }
+  }
+  work_ram[0xE1A8 + 0xCC] = 0x01;
+
+  /* buffer[$1E1] = game slot (1 = first game, non-zero/non-$FF) */
+  work_ram[0xE1A8 + 0x1E1] = 0x01;
+
+  /* buffer[$1E2-$1E5] = DRAM address of game data
+   * The menu ROM reads 4 bytes sequentially, building a 32-bit
+   * address via ror.l #8 after each byte:
+   *   byte1 -> addr[31:24]
+   *   byte2 -> addr[23:16]
+   *   byte3 -> addr[15:8]
+   *   byte4 -> addr[7:0]
+   */
+  work_ram[0xE1A8 + 0x1E2] = (game_addr >> 24) & 0xFF;  /* $00 */
+  work_ram[0xE1A8 + 0x1E3] = (game_addr >> 16) & 0xFF;  /* $20 */
+  work_ram[0xE1A8 + 0x1E4] = (game_addr >> 8) & 0xFF;   /* $00 */
+  work_ram[0xE1A8 + 0x1E5] = game_addr & 0xFF;           /* $00 */
 }
 
 /************************************************************

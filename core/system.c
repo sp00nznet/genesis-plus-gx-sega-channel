@@ -42,6 +42,7 @@
 #include "shared.h"
 #include "yx5200.h"
 #include "eq.h"
+#include "sega_channel.h"
 
 /* Global variables */
 t_bitmap bitmap;
@@ -690,6 +691,9 @@ void system_frame_gen(int do_skip)
   m68k.cycles -= mcycles_vdp;
   Z80.cycles -= mcycles_vdp;
   dma_endCycles = 0;
+
+  /* Sega Channel: update comm buffer with game availability */
+  sega_channel_frame_update();
 }
 
 void system_frame_scd(int do_skip)

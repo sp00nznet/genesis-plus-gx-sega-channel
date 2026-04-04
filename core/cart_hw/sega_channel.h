@@ -41,6 +41,9 @@ extern void sega_channel_reset(int hard_reset);
 extern void mapper_sega_channel_w(unsigned int address, unsigned int data);
 extern unsigned int mapper_sega_channel_r(unsigned int address);
 
+/* Per-frame update — populates comm buffer for game availability */
+extern void sega_channel_frame_update(void);
+
 /* Context save/load for state serialization */
 extern int sega_channel_context_save(uint8 *state);
 extern int sega_channel_context_load(uint8 *state);
