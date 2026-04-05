@@ -13,11 +13,13 @@
 #define SC_CMD_CATALOG   0x01
 #define SC_CMD_FETCH     0x02
 #define SC_CMD_MENUDATA  0x03
+#define SC_CMD_QUEUE     0x04
 #define SC_CMD_PING      0xFF
 
 #define SC_RSP_CATALOG   0x01
 #define SC_RSP_ROMDATA   0x02
 #define SC_RSP_MENUDATA  0x03
+#define SC_RSP_QUEUE     0x04
 #define SC_RSP_ERROR     0xFE
 #define SC_RSP_PONG      0xFF
 
@@ -56,5 +58,9 @@ extern uint32 sc_net_fetch_menudata(uint8 *dest, uint32 max_size);
 
 /* Send a ping, return 1 if server responds, 0 if not */
 extern int sc_net_ping(void);
+
+/* Query the server for the queued game ID (set via web UI).
+ * Returns the game ID (>0) or 0 if no game is queued. */
+extern uint16 sc_net_get_queued_game(void);
 
 #endif /* _SC_NET_H_ */

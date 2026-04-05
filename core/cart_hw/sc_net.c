@@ -304,6 +304,32 @@ uint32 sc_net_fetch_menudata(uint8 *dest, uint32 max_size)
   return to_read;
 }
 
+uint16 sc_net_get_queued_game(void)
+{
+  uint8 cmd = SC_CMD_QUEUE;
+  uint8 rsp[3];
+
+  if (!sc_net_connect())
+    return 0;
+
+  if (!sc_send_all(&cmd, 1))
+  {
+    sc_net.connected = 0;
+    return 0;
+  }
+
+  if (!sc_recv_exact(rsp, 3))
+  {
+    sc_net.connected = 0;
+    return 0;
+  }
+
+  if (rsp[0] != SC_RSP_QUEUE)
+    return 0;
+
+  return ((uint16)rsp[1] << 8) | (uint16)rsp[2];
+}
+
 /* ---- Internal helpers ---- */
 
 static int sc_recv_exact(uint8 *buf, uint32 size)
