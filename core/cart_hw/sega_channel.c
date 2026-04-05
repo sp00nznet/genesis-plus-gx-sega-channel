@@ -159,6 +159,26 @@ void sega_channel_reset(int hard_reset)
       cart.rom[0x5D08] = 0x71;  /* NOP low byte  (68K addr $5D09) */
       fprintf(stderr, "[SEGA CHANNEL] Patched $5D08: bypass comm buffer check\n");
 
+      /* Patch $5CFA: replace the entire comm buffer check with a
+       * direct jump to $5D1C (the code that reads the game address
+       * from the comm buffer and proceeds with loading).
+       *
+       * $5D1C expects the game slot value in d0 (from buffer[$1E1]).
+       * We set d0 = 1 (any non-zero value works).
+       *
+       * Patching $5CFA-$5D1B (34 bytes, 17 words):
+       * $5CFA: moveq #1, d0   → 7001
+       * $5CFC: bra.w $5D1C    → 6000 001E
+       * Rest: NOP fill
+       */
+      cart.rom[0x5CFB] = 0x70;  /* moveq #1, d0 */
+      cart.rom[0x5CFA] = 0x01;
+      cart.rom[0x5CFD] = 0x60;  /* bra.w */
+      cart.rom[0x5CFC] = 0x00;
+      cart.rom[0x5CFF] = 0x00;  /* displacement to $5D1C: $5D1C - $5CFE = $1E */
+      cart.rom[0x5CFE] = 0x1E;
+      fprintf(stderr, "[SEGA CHANNEL] Patched $5CFA: skip checks, jump to $5D1C with d0=1\n");
+
       /* Patch the decompression/serial-receive loop at $40F0.
        * This function does blocking serial reads to receive compressed
        * game data from the cable signal. Since we pre-load game data
@@ -638,9 +658,11 @@ void sega_channel_frame_update(void)
   if (frame_count == 180)
   {
     uint32 a5_reg = m68k.dar[13];
-    if (a5_reg >= 0xFF0000 && a5_reg < 0xFFFFFF)
+    /* 68K uses 24-bit addressing; $FFxxxxxx wraps to $FFxxxx */
+    uint32 a5_24 = a5_reg & 0x00FFFFFF;
+    if (a5_24 >= 0xFF0000)
     {
-      a5_offset = a5_reg & 0xFFFF;
+      a5_offset = a5_24 & 0xFFFF;
       fprintf(stderr, "[SEGA CHANNEL] A5 register = $%06X (work_ram offset $%04X)\n",
               a5_reg, a5_offset);
       fprintf(stderr, "[SEGA CHANNEL]   $2C(a5) = %02X\n", work_ram[a5_offset + 0x2C]);
@@ -721,7 +743,7 @@ void sega_channel_frame_update(void)
 
   /* State monitoring: dump state every 2 sec after frame 300.
    * Re-read A5 from CPU each time in case it changes. */
-  if (frame_count > 300 && (frame_count % 30 == 0))
+  if (frame_count > 300 && (frame_count % 5 == 0))
   {
     static uint8 last_2c = 0;
     static uint8 last_1c = 0;
@@ -734,6 +756,16 @@ void sega_channel_frame_update(void)
       uint8 cur_2c = work_ram[a5v + 0x2C];
       uint8 cur_1c = work_ram[a5v + 0x1C];
       uint8 cur_23 = work_ram[a5v + 0x23];
+
+      /* Detect game info screen entry: $23 changes to $C0.
+       * When this happens, the user has selected a game.
+       * Trigger the game boot directly. */
+      if (cur_23 == 0xC0 && last_23 != 0xC0 && game_loaded)
+      {
+        fprintf(stderr, "[SC] GAME SELECTED! $23=$C0 — booting game from DRAM...\n");
+        /* Use the F5-style direct boot */
+        sega_channel_boot_selected();
+      }
 
       /* Log whenever key state bytes change */
       if (cur_2c != last_2c || cur_1c != last_1c || cur_23 != last_23)
@@ -767,13 +799,23 @@ void sega_channel_frame_update(void)
     /* Populate comm buffer with game address.
      * buffer[$CC]    = 0x01 (game available)
      * buffer[$1E1]   = game slot (non-zero, non-$FF)
-     * buffer[$1E2-5] = 32-bit DRAM address */
+     * buffer[$1E2-5] = 32-bit DRAM address
+     *
+     * Also set the comm buffer index ($FFE2A8) to $1E1 so that
+     * the next read_next() call reads from $1E2 (the address bytes).
+     * The $5CFA patch skips the read_at calls, so we must set
+     * the index manually.
+     */
     work_ram[0xE1A8 + 0xCC]  = 0x01;
     work_ram[0xE1A8 + 0x1E1] = 0x01;
     work_ram[0xE1A8 + 0x1E2] = (game_addr >> 24) & 0xFF;
     work_ram[0xE1A8 + 0x1E3] = (game_addr >> 16) & 0xFF;
     work_ram[0xE1A8 + 0x1E4] = (game_addr >> 8) & 0xFF;
     work_ram[0xE1A8 + 0x1E5] = game_addr & 0xFF;
+
+    /* Set comm buffer index to $1E1 so read_next starts at $1E2 */
+    work_ram[0xE2A8] = 0x01;  /* high byte of index word */
+    work_ram[0xE2A9] = 0xE1;  /* low byte of index word = $01E1 */
 
     /* NOTE: Do NOT overwrite $FF8400 here — it overlaps with
      * $56(a5) which the bytecode interpreter uses as state.
