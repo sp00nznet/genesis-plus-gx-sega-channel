@@ -723,10 +723,10 @@ int sdl_input_update(void)
 
     default:
     {
-      if(keystate[SDL_SCANCODE_A])  input.pad[joynum] |= INPUT_A;
+      if(keystate[SDL_SCANCODE_A])  { input.pad[joynum] |= INPUT_A; sega_channel_button_pressed(); }
       if(keystate[SDL_SCANCODE_S])  input.pad[joynum] |= INPUT_B;
       if(keystate[SDL_SCANCODE_D])  input.pad[joynum] |= INPUT_C;
-      if(keystate[SDL_SCANCODE_F])  input.pad[joynum] |= INPUT_START;
+      if(keystate[SDL_SCANCODE_F])  { input.pad[joynum] |= INPUT_START; sega_channel_button_pressed(); }
       if(keystate[SDL_SCANCODE_Z])  input.pad[joynum] |= INPUT_X;
       if(keystate[SDL_SCANCODE_X])  input.pad[joynum] |= INPUT_Y;
       if(keystate[SDL_SCANCODE_C])  input.pad[joynum] |= INPUT_Z;
@@ -930,10 +930,22 @@ int main (int argc, char **argv)
 
         case SDL_KEYDOWN:
         {
+          /* Notify SC adapter of button presses for game selection */
+          if (event.key.keysym.sym == SDLK_a || event.key.keysym.sym == SDLK_f)
+          {
+            sega_channel_button_pressed();
+          }
           running = sdl_control_update(event.key.keysym.sym);
           break;
         }
       }
+    }
+
+    /* Check if Sega Channel menu triggered a game boot */
+    if (sc_boot_pending)
+    {
+      sc_boot_pending = 0;
+      sega_channel_boot_selected();
     }
 
     sdl_video_update();

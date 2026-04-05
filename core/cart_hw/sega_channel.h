@@ -44,6 +44,12 @@ extern unsigned int mapper_sega_channel_r(unsigned int address);
 /* Per-frame update — populates comm buffer for game availability */
 extern void sega_channel_frame_update(void);
 
+/* Called from SDL event handler when user presses A/Start */
+extern void sega_channel_button_pressed(void);
+
+/* Flag: set by frame_update, checked by main loop to trigger boot */
+extern int sc_boot_pending;
+
 /* Game selection for F5 boot */
 extern uint16 sc_selected_game_id;  /* current game ID for F5 boot */
 extern void sega_channel_select_next(int step);
