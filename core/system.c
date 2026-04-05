@@ -685,15 +685,15 @@ void system_frame_gen(int do_skip)
     bitmap.viewport.changed |= 1;
   }
 
+  /* Sega Channel: update BEFORE input_end_frame clears pad state */
+  sega_channel_frame_update();
+
   /* adjust timings for next frame */
   input_end_frame(mcycles_vdp);
   m68k.refresh_cycles -= mcycles_vdp;
   m68k.cycles -= mcycles_vdp;
   Z80.cycles -= mcycles_vdp;
   dma_endCycles = 0;
-
-  /* Sega Channel: update comm buffer with game availability */
-  sega_channel_frame_update();
 }
 
 void system_frame_scd(int do_skip)

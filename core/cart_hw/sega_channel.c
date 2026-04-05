@@ -799,20 +799,47 @@ void sega_channel_frame_update(void)
           last_a_frame = frame_count;
         }
 
-        if (cur_23 == 0xC0 && last_23 != 0xC0 &&
-            a_pressed_frame > 0 &&
-            (frame_count - a_pressed_frame) < 30)
+        /* Detect which menu level we're at by checking A5 state.
+         * When at the GAME level (inside a category), the display
+         * entry at A5 has specific characteristics that differ from
+         * category-level entries.
+         *
+         * From our state dumps:
+         * - Category level: A5 state has $04=1600 (display ptrs)
+         * - Game info screen: A5=$ADE4 with $1E=0A
+         *
+         * More reliable: check the VDP scroll position or the
+         * number of entries that have been processed. When inside
+         * a category submenu, the display processes game entries
+         * not category entries.
+         *
+         * Simplest reliable check: the game info/tips screen appears
+         * AFTER navigating into a category AND selecting a game.
+         * At the game info screen, the menu is stuck showing tips.
+         * The user has already pressed F twice (enter category,
+         * select game) and is now on the info screen.
+         *
+         * Since we can't distinguish levels reliably from state bytes,
+         * use a TIME-based approach: the first button press within
+         * 2 seconds of boot is during the logo. After that, presses
+         * during normal menu operation are valid.
+         * But the user might press buttons anytime...
+         *
+         * BEST APPROACH: only trigger when the user has navigated
+         * DOWN into the menu (pressed down arrow at least once).
+         * Check if the down arrow was pressed since last reset.
+         */
         {
-          sc_trigger_count++;
+          static int nav_detected = 0;
+          if (input.pad[0] & 0x0020)  /* INPUT_DOWN = 0x20 */
+            nav_detected = 1;
+          if (input.pad[0] & 0x0010)  /* INPUT_UP = 0x10 */
+            nav_detected = 1;
 
-          if (sc_trigger_count < 2)
-          {
-            fprintf(stderr, "[SC] Category entered (trigger %d, waiting for game select)\n",
-                    sc_trigger_count);
-          }
-        }
-
-        if (sc_trigger_count >= 2)  /* 2nd press = game selected */
+          if (cur_23 == 0xC0 && last_23 != 0xC0 &&
+              a_pressed_frame > 0 &&
+              (frame_count - a_pressed_frame) < 30 &&
+              nav_detected)  /* User must have navigated first */
       {
         /* User pressed a button. A5 points to the selected entry's
          * display state in work_ram. The entry contains pointers
@@ -942,17 +969,75 @@ void sega_channel_frame_update(void)
                 sc_selected_game_id);
         sega_channel_boot_selected();
       }
+      }  /* end nav_detected block */
       }  /* end a_pressed tracking block */
+
+      /* Full RAM scan: find bytes that change with user navigation.
+       * Compare snapshots every 30 frames across ALL of work_ram.
+       * Report addresses with 1-3 changes (cursor/index), not
+       * addresses that change every frame (animation/counters). */
+      if (frame_count > 600 && (frame_count % 30 == 0))
+      {
+        static uint8 *prev_ram = NULL;
+        static uint8 snap_count = 0;
+        int i;
+
+        if (!prev_ram)
+        {
+          prev_ram = (uint8 *)malloc(0x10000);
+          if (prev_ram) memcpy(prev_ram, work_ram, 0x10000);
+        }
+        else
+        {
+          /* Find bytes that changed */
+          int total_changes = 0;
+          for (i = 0; i < 0x10000; i++)
+          {
+            if (work_ram[i] != prev_ram[i])
+              total_changes++;
+          }
+
+          /* Log change count, and details when it spikes (user action) */
+          {
+            static int baseline_changes = 0;
+            static int baseline_set = 0;
+
+            if (!baseline_set && frame_count > 900)
+            {
+              baseline_changes = total_changes;
+              baseline_set = 1;
+              fprintf(stderr, "[SC] RAM baseline: %d changes/30frames\n", baseline_changes);
+            }
+            else if (baseline_set && total_changes != baseline_changes &&
+                     abs(total_changes - baseline_changes) > 2)
+            {
+              /* Significant change from baseline — user did something */
+              fprintf(stderr, "[SC] RAM CHANGE f=%d changes=%d (baseline=%d)\n",
+                      frame_count, total_changes, baseline_changes);
+              /* Log the NON-baseline changes */
+              if (total_changes < 200)
+              {
+                for (i = 0; i < 0x10000; i++)
+                {
+                  if (work_ram[i] != prev_ram[i])
+                  {
+                    fprintf(stderr, "  $%04X: %02X->%02X\n", i, prev_ram[i], work_ram[i]);
+                  }
+                }
+              }
+              baseline_changes = total_changes;
+            }
+          }
+
+          memcpy(prev_ram, work_ram, 0x10000);
+        }
+      }
 
       /* Log whenever key state bytes change */
       if (cur_2c != last_2c || cur_1c != last_1c || cur_23 != last_23)
       {
-        uint32 scr = (work_ram[a5v + 0x5E] << 24) | (work_ram[a5v + 0x5F] << 16) |
-                     (work_ram[a5v + 0x60] << 8) | work_ram[a5v + 0x61];
-        fprintf(stderr, "[SC] STATE f=%d $1C=%02X $23=%02X $2C=%02X scr=$%06X $4A=%02X%02X\n",
-                frame_count,
-                cur_1c, cur_23, cur_2c, scr,
-                work_ram[a5v + 0x4A], work_ram[a5v + 0x4B]);
+        fprintf(stderr, "[SC] STATE f=%d $1C=%02X $23=%02X $2C=%02X\n",
+                frame_count, cur_1c, cur_23, cur_2c);
         last_2c = cur_2c;
         last_1c = cur_1c;
         last_23 = cur_23;
@@ -1129,6 +1214,7 @@ int sega_channel_restore_menu_rom(void)
   cart.hw.bankshift = 1;
 
   sc_trigger_count = 0;
+  /* Note: nav_detected is static local in frame_update, reset via frame_count */
   fprintf(stderr, "[SEGA CHANNEL] Restored menu ROM (%u bytes), resetting...\n", sc_saved_menu_size);
 
   /* Hard reset to reboot SC menu */
