@@ -1,3 +1,49 @@
+# Sega Channel Adapter Fork
+
+![Custom Menus on Sega Channel](custommenus.png)
+
+This fork adds **Sega Channel adapter emulation** to Genesis Plus GX, enabling the original Sega Channel menu ROMs to browse, download, and play games from a modern backend server.
+
+## What This Fork Adds
+
+**Sega Channel Adapter Mapper** (`core/cart_hw/sega_channel.c`)
+- Full emulation of the SC adapter's bank switching registers ($A130F0-$A130FA)
+- Data transfer port ($A13040) and status register ($A13042)
+- SRAM overlay mode at $200000
+- Non-blocking serial port patches for adapter communication
+- Adapter state block initialization at $FF8400
+- Auto-detection via "Sega Channel" in ROM header
+
+**Network Game Loading** (`core/cart_hw/sc_net.c`)
+- TCP client connecting to the [Sega Channel backend server](https://github.com/sp00nznet/sega-channel)
+- On-demand ROM fetching: games download from the server when selected
+- Cross-platform: Winsock on Windows, BSD sockets on Unix
+- Configurable via `SC_SERVER_HOST` / `SC_SERVER_PORT` env vars
+
+**Menu-Driven Game Selection**
+- Navigate the authentic Sega Channel menu UI
+- Select any game -> fetched from server -> boots and plays
+- Backspace to return to the SC menu
+- F3/F4 to cycle game IDs, F5 for direct boot
+
+**ROM Patching Support**
+- Works with patched SC ROMs that have custom game titles and categories
+- The companion [rom_patcher.py](https://github.com/sp00nznet/sega-channel/blob/master/tools/rom_patcher.py) tool creates custom menus from any SC ROM
+
+## Why
+
+Sega Channel (1994-1998) was the world's first video game streaming service. A special cartridge-slot adapter connected to your cable TV line and downloaded Genesis games directly to its 4MB DRAM. 50 games rotated monthly. It was way ahead of its time.
+
+This fork brings that experience back -- the real menu ROMs running on an accurate emulator, connected to a server that streams games from your own collection. The Thanksgiving 1995 menu with its autumn leaves. The category screens. The "Now Playing" banner. All of it, working again.
+
+See the [main project repo](https://github.com/sp00nznet/sega-channel) for the full server, tools, and hardware documentation.
+
+----
+
+*Original Genesis Plus GX README follows:*
+
+----
+
 Genesis Plus GX is an open-source Sega 8/16 bit emulator focused on accuracy and portability. Initially ported and developped on Gamecube / Wii consoles through [libogc / devkitPPC](http://sourceforge.net/projects/devkitpro/), this emulator is now available on many other platforms through various frontends such as:
 
 * [Retroarch (libretro)](http://www.libretro.com)
