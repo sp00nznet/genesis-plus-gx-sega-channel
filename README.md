@@ -1,6 +1,6 @@
 # Sega Channel Adapter Fork
 
-![Custom Menus on Sega Channel](custommenus.png)
+![Custom Menus on Sega Channel - Movie Theater Theme](custommenus.png)
 
 This fork adds **Sega Channel adapter emulation** to Genesis Plus GX, enabling the original Sega Channel menu ROMs to browse, download, and play games from a modern backend server.
 
