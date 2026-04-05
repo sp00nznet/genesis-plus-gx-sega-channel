@@ -780,36 +780,7 @@ void sega_channel_frame_update(void)
       /* Detect game info screen entry: $23 changes to $C0.
        * When this happens, the user has selected a game.
        * Trigger the game boot directly. */
-      /* Track all A5 values seen during animation to build address map */
-      if (cur_23 == 0xC0 && last_23 != 0xC0)
-      {
-        /* Record this A5 in the address map. The entries cycle in SCMENU
-         * order during the animation. Count them to build the mapping. */
-        /* These are file-scope but defined here for locality */
-        static int a5_map_built = 0;
-
-        if (!a5_map_built && (cur_1c & 0xC0) == 0)
-        {
-          /* Animation cycle entry (no user input) — record A5 */
-          int j;
-          int already = 0;
-          for (j = 0; j < a5_map_count; j++)
-          {
-            if (a5_map[j] == a5v) { already = 1; break; }
-          }
-          if (!already && a5_map_count < 80)
-          {
-            a5_map[a5_map_count++] = a5v;
-          }
-          if (a5_map_count >= 60)
-          {
-            a5_map_built = 1;
-            fprintf(stderr, "[SC] Built A5 address map (%d entries)\n", a5_map_count);
-          }
-        }
-      }
-
-      if (cur_23 == 0xC0 && last_23 != 0xC0 && (cur_1c & 0xC0) != 0)
+      if (cur_23 == 0xC0 && last_23 != 0xC0 && (cur_1c & 0xC0) != 0 && frame_count > 600)
       {
         /* User pressed a button. A5 points to the selected entry's
          * display state in work_ram. The entry contains pointers
