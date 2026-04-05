@@ -780,10 +780,18 @@ void sega_channel_frame_update(void)
       /* Detect game info screen entry: $23 changes to $C0.
        * When this happens, the user has selected a game.
        * Trigger the game boot directly. */
-      /* Only trigger on actual user A button press (INPUT_A = 0x40).
-       * Check the Genesis controller directly — this is the real
-       * user input, not the display engine animation state. */
-      if (cur_23 == 0xC0 && last_23 != 0xC0 && (input.pad[0] & 0x0040))
+      /* Track A button press edge and use it as the trigger.
+       * The A button (INPUT_A = 0x40) is only held for 1-2 frames,
+       * so we track when it was LAST pressed and trigger when the
+       * display state matches within a short window. */
+      {
+        static int a_pressed_frame = 0;
+        if (input.pad[0] & 0x00C0)  /* A (0x40) or Start (0x80) currently held */
+          a_pressed_frame = frame_count;
+
+        if (cur_23 == 0xC0 && last_23 != 0xC0 &&
+            a_pressed_frame > 0 &&
+            (frame_count - a_pressed_frame) < 30)  /* button pressed within last 0.5 sec */
       {
         /* User pressed a button. A5 points to the selected entry's
          * display state in work_ram. The entry contains pointers
@@ -913,6 +921,7 @@ void sega_channel_frame_update(void)
                 sc_selected_game_id);
         sega_channel_boot_selected();
       }
+      }  /* end a_pressed tracking block */
 
       /* Log whenever key state bytes change */
       if (cur_2c != last_2c || cur_1c != last_1c || cur_23 != last_23)
