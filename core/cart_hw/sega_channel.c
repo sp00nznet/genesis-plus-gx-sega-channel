@@ -61,10 +61,12 @@ static const uint16 sc_menu_game_map[60] = {
 };
 static uint16 sc_display_table_base = 0;
 
-/* A5 address map: records unique A5 values seen during animation cycles.
- * Entries appear in SCMENU processing order. */
+/* A5 address map: records unique A5 values seen during animation cycles. */
 uint16 a5_map[80];
 int a5_map_count = 0;
+
+/* Menu navigation depth counter. Reset on menu restore. */
+static int sc_trigger_count = 0;
 
 /* Saved menu ROM for restore after game play */
 static uint8 *sc_saved_menu_rom = NULL;
@@ -780,18 +782,37 @@ void sega_channel_frame_update(void)
       /* Detect game info screen entry: $23 changes to $C0.
        * When this happens, the user has selected a game.
        * Trigger the game boot directly. */
-      /* Track A button press edge and use it as the trigger.
-       * The A button (INPUT_A = 0x40) is only held for 1-2 frames,
-       * so we track when it was LAST pressed and trigger when the
-       * display state matches within a short window. */
+      /* Track button presses and trigger on the SECOND press.
+       * The menu has two levels:
+       *   1st press: enter a category (The Arcade, Sports, etc.)
+       *   2nd press: select a game within the category
+       * We count $23=$C0 triggers that coincide with button presses
+       * and only fire the game load on the 2nd one. */
       {
         static int a_pressed_frame = 0;
-        if (input.pad[0] & 0x00C0)  /* A (0x40) or Start (0x80) currently held */
-          a_pressed_frame = frame_count;
+        static int last_a_frame = 0;
+
+        if (input.pad[0] & 0x00C0)  /* A or Start held */
+        {
+          if (frame_count - last_a_frame > 10)  /* debounce: new press */
+            a_pressed_frame = frame_count;
+          last_a_frame = frame_count;
+        }
 
         if (cur_23 == 0xC0 && last_23 != 0xC0 &&
             a_pressed_frame > 0 &&
-            (frame_count - a_pressed_frame) < 30)  /* button pressed within last 0.5 sec */
+            (frame_count - a_pressed_frame) < 30)
+        {
+          sc_trigger_count++;
+
+          if (sc_trigger_count < 2)
+          {
+            fprintf(stderr, "[SC] Category entered (trigger %d, waiting for game select)\n",
+                    sc_trigger_count);
+          }
+        }
+
+        if (sc_trigger_count >= 2)  /* 2nd press = game selected */
       {
         /* User pressed a button. A5 points to the selected entry's
          * display state in work_ram. The entry contains pointers
@@ -1107,6 +1128,7 @@ int sega_channel_restore_menu_rom(void)
   cart.hw.time_r = mapper_sega_channel_r;
   cart.hw.bankshift = 1;
 
+  sc_trigger_count = 0;
   fprintf(stderr, "[SEGA CHANNEL] Restored menu ROM (%u bytes), resetting...\n", sc_saved_menu_size);
 
   /* Hard reset to reboot SC menu */
