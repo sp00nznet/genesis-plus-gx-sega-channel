@@ -42,7 +42,6 @@
 #include "shared.h"
 #include "yx5200.h"
 #include "eq.h"
-#include "sega_channel.h"
 
 /* Global variables */
 t_bitmap bitmap;
@@ -684,9 +683,6 @@ void system_frame_gen(int do_skip)
     bitmap.viewport.ow = bitmap.viewport.w;
     bitmap.viewport.changed |= 1;
   }
-
-  /* Sega Channel: update BEFORE input_end_frame clears pad state */
-  sega_channel_frame_update();
 
   /* adjust timings for next frame */
   input_end_frame(mcycles_vdp);

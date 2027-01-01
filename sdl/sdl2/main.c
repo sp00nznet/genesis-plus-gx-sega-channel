@@ -5,9 +5,11 @@
 #include "sms_ntsc.h"
 #include "md_ntsc.h"
 #include "sega_channel.h"
+#include "sc_net.h"
 
 #define SOUND_FREQUENCY 48000
 #define SOUND_SAMPLES_SIZE  2048
+#define SOUND_BUFFER_SIZE   (SOUND_SAMPLES_SIZE * 2 * sizeof(short) * 20)
 
 #define VIDEO_WIDTH  320
 #define VIDEO_HEIGHT 240
@@ -89,7 +91,7 @@ static int sdl_sound_init()
   }
 
   sdl_sound.current_emulated_samples = 0;
-  n = SOUND_SAMPLES_SIZE * 2 * sizeof(short) * 20;
+  n = SOUND_BUFFER_SIZE;
   sdl_sound.buffer = (char*)malloc(n);
   if(!sdl_sound.buffer) {
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Error", "Can't allocate audio buffer", sdl_video.window);
@@ -110,6 +112,12 @@ static void sdl_sound_update(int enabled)
     short *out;
 
     SDL_LockAudio();
+    if (sdl_sound.current_pos + size * sizeof(short) > sdl_sound.buffer + SOUND_BUFFER_SIZE)
+    {
+      /* running faster than the sound plays: drop what is waiting */
+      sdl_sound.current_pos = sdl_sound.buffer;
+      sdl_sound.current_emulated_samples = 0;
+    }
     out = (short*)sdl_sound.current_pos;
     for(i = 0; i < size; i++)
     {
@@ -304,6 +312,126 @@ static void sdl_sync_close()
     SDL_DestroySemaphore(sdl_sync.sem_sync);
 }
 
+/* Backup RAM */
+
+#define SRAM_FILE "./game.srm"
+
+static char sram_file[32] = SRAM_FILE;
+
+static void sram_load(void)
+{
+  FILE *fp = sram.on ? fopen(sram_file, "rb") : NULL;
+  if (fp != NULL)
+  {
+    fread(sram.sram,0x10000,1, fp);
+    fclose(fp);
+  }
+  sram.crc = crc32(0, sram.sram, 0x10000);
+}
+
+static void sram_save(void)
+{
+  FILE *fp = NULL;
+  if (sram.on && (crc32(0, sram.sram, 0x10000) != sram.crc)) fp = fopen(sram_file, "wb");
+  if (fp != NULL)
+  {
+    fwrite(sram.sram,0x10000,1, fp);
+    fclose(fp);
+  }
+}
+
+/* Sega Channel: swaps the menu ROM and the games picked in it */
+
+#define SC_GAME_FILE    "./sc_game.bin"
+#define SC_GAME_MAX     0x800000
+#define SC_LOADING_TIME 90  /* frames the menu's loading screen stays up */
+
+static char *sc_menu_file;                /* menu ROM, given on the command line */
+static uint8 sc_menu_state[STATE_SIZE];   /* the menu as it was when a game was picked */
+static int sc_menu_state_saved;
+static int sc_playing;
+
+static int sc_load(char *filename, int playing)
+{
+  sram_save();
+  if (!load_rom(filename)) return 0;
+  sc_playing = playing;
+  audio_init(SOUND_FREQUENCY, 0);
+  system_init();
+
+  /* each game keeps its own backup RAM */
+  if (playing) sprintf(sram_file, "./sc_%08lx.srm", (unsigned long)crc32(0, cart.rom, cart.romsize));
+  else strcpy(sram_file, SRAM_FILE);
+  sram_load();
+
+  system_reset();
+  bitmap.viewport.changed = 3;
+  return 1;
+}
+
+static void sc_return_to_menu(void)
+{
+  if (sc_load(sc_menu_file, 0) && sc_menu_state_saved) state_load(sc_menu_state);
+}
+
+static void sc_play(void)
+{
+  char title[64], error[300];
+  uint8 *rom = malloc(SC_GAME_MAX);
+  uint32 size = 0;
+  int started = 0;
+  FILE *fp;
+
+  sega_channel_menu_title(title, sizeof(title));
+  if (rom) size = sc_net_play(title, rom, SC_GAME_MAX, error, sizeof(error));
+
+  if (size > 0)
+  {
+    /* load_rom() only takes files, and sets up the mapper, backup RAM and region */
+    strcpy(error, "Could not start the game the server sent.");
+    fp = fopen(SC_GAME_FILE, "wb");
+    if (fp != NULL)
+    {
+      size_t written = fwrite(rom, 1, size, fp);
+      fclose(fp);
+      if (written == size) started = sc_load(SC_GAME_FILE, 1);
+      remove(SC_GAME_FILE);
+    }
+  }
+  free(rom);
+
+  if (!started)
+  {
+    fprintf(stderr, "%s\n", error);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Sega Channel", error, sdl_video.window);
+    sc_return_to_menu();
+  }
+
+  /* don't make up for the time spent waiting */
+  while (SDL_SemTryWait(sdl_sync.sem_sync) == 0);
+}
+
+/* called between two frames */
+static void sc_update(void)
+{
+  static int last_depth = -1;
+  static int frames;
+  int depth = sega_channel_menu_depth();
+
+  frames = (depth == last_depth) ? (frames + 1) : 0;
+  last_depth = depth;
+
+  if ((depth == 1) && (frames >= 60) && !input.pad[0])
+  {
+    state_save(sc_menu_state);
+    sc_menu_state_saved = 1;
+  }
+  else if ((depth == 3) && (frames == SC_LOADING_TIME))
+  {
+    sc_play();
+  }
+}
+
 static const uint16 vc_table[4][2] =
 {
   /* NTSC, PAL */
@@ -341,44 +469,20 @@ static int sdl_control_update(SDL_Keycode keystate)
 
       case SDLK_F3:
       {
-        if (cart.hw.time_w == mapper_sega_channel_w)
-        {
-          int step = (SDL_GetModState() & KMOD_SHIFT) ? 50 : 1;
-          sega_channel_select_prev(step);
-        }
-        else
-        {
-          if (config.bios == 0) config.bios = 3;
-          else if (config.bios == 3) config.bios = 1;
-        }
+        if (config.bios == 0) config.bios = 3;
+        else if (config.bios == 3) config.bios = 1;
         break;
       }
 
       case SDLK_F4:
       {
-        if (cart.hw.time_w == mapper_sega_channel_w)
-        {
-          int step = (SDL_GetModState() & KMOD_SHIFT) ? 50 : 1;
-          sega_channel_select_next(step);
-        }
-        else
-        {
-          if (!turbo_mode) use_sound ^= 1;
-        }
+        if (!turbo_mode) use_sound ^= 1;
         break;
       }
 
       case SDLK_F5:
       {
-        /* Sega Channel: Fetch selected game from server and boot it. */
-        if (cart.hw.time_w == mapper_sega_channel_w)
-        {
-          sega_channel_boot_selected();
-        }
-        else
-        {
-          log_error ^= 1;
-        }
+        log_error ^= 1;
         break;
       }
 
@@ -506,8 +610,7 @@ static int sdl_control_update(SDL_Keycode keystate)
 
       case SDLK_BACKSPACE:
       {
-        /* Return to Sega Channel menu */
-        sega_channel_restore_menu_rom();
+        if (sc_playing) sc_return_to_menu();
         break;
       }
 
@@ -701,15 +804,15 @@ int sdl_input_update(void)
 
     case DEVICE_SMASH:
     {
-      if(keystate[SDLK_KP_9])  input.pad[joynum] |= INPUT_SMASH_UP_RIGHT;
-      if(keystate[SDLK_KP_8])  input.pad[joynum] |= INPUT_SMASH_UP;
-      if(keystate[SDLK_KP_7])  input.pad[joynum] |= INPUT_SMASH_UP_LEFT;
-      if(keystate[SDLK_KP_6])  input.pad[joynum] |= INPUT_SMASH_RIGHT;
-      if(keystate[SDLK_KP_5])  input.pad[joynum] |= INPUT_SMASH_CENTER;
-      if(keystate[SDLK_KP_4])  input.pad[joynum] |= INPUT_SMASH_LEFT;
-      if(keystate[SDLK_KP_3])  input.pad[joynum] |= INPUT_SMASH_DOWN_RIGHT;
-      if(keystate[SDLK_KP_2])  input.pad[joynum] |= INPUT_SMASH_DOWN;
-      if(keystate[SDLK_KP_1])  input.pad[joynum] |= INPUT_SMASH_DOWN_LEFT;
+      if(keystate[SDL_SCANCODE_KP_9])  input.pad[joynum] |= INPUT_SMASH_UP_RIGHT;
+      if(keystate[SDL_SCANCODE_KP_8])  input.pad[joynum] |= INPUT_SMASH_UP;
+      if(keystate[SDL_SCANCODE_KP_7])  input.pad[joynum] |= INPUT_SMASH_UP_LEFT;
+      if(keystate[SDL_SCANCODE_KP_6])  input.pad[joynum] |= INPUT_SMASH_RIGHT;
+      if(keystate[SDL_SCANCODE_KP_5])  input.pad[joynum] |= INPUT_SMASH_CENTER;
+      if(keystate[SDL_SCANCODE_KP_4])  input.pad[joynum] |= INPUT_SMASH_LEFT;
+      if(keystate[SDL_SCANCODE_KP_3])  input.pad[joynum] |= INPUT_SMASH_DOWN_RIGHT;
+      if(keystate[SDL_SCANCODE_KP_2])  input.pad[joynum] |= INPUT_SMASH_DOWN;
+      if(keystate[SDL_SCANCODE_KP_1])  input.pad[joynum] |= INPUT_SMASH_DOWN_LEFT;
       break;
     }
 
@@ -723,10 +826,10 @@ int sdl_input_update(void)
 
     default:
     {
-      if(keystate[SDL_SCANCODE_A])  { input.pad[joynum] |= INPUT_A; sega_channel_button_pressed(); }
+      if(keystate[SDL_SCANCODE_A])  input.pad[joynum] |= INPUT_A;
       if(keystate[SDL_SCANCODE_S])  input.pad[joynum] |= INPUT_B;
       if(keystate[SDL_SCANCODE_D])  input.pad[joynum] |= INPUT_C;
-      if(keystate[SDL_SCANCODE_F])  { input.pad[joynum] |= INPUT_START; sega_channel_button_pressed(); }
+      if(keystate[SDL_SCANCODE_F])  input.pad[joynum] |= INPUT_START;
       if(keystate[SDL_SCANCODE_Z])  input.pad[joynum] |= INPUT_X;
       if(keystate[SDL_SCANCODE_X])  input.pad[joynum] |= INPUT_Y;
       if(keystate[SDL_SCANCODE_C])  input.pad[joynum] |= INPUT_Z;
@@ -886,16 +989,9 @@ int main (int argc, char **argv)
     }
   }
 
-  if (sram.on)
-  {
-    /* load SRAM */
-    fp = fopen("./game.srm", "rb");
-    if (fp!=NULL)
-    {
-      fread(sram.sram,0x10000,1, fp);
-      fclose(fp);
-    }
-  }
+  /* load SRAM */
+  sram_load();
+  sc_menu_file = argv[1];
 
   /* reset system hardware */
   system_reset();
@@ -930,23 +1026,13 @@ int main (int argc, char **argv)
 
         case SDL_KEYDOWN:
         {
-          /* Notify SC adapter of button presses for game selection */
-          if (event.key.keysym.sym == SDLK_a || event.key.keysym.sym == SDLK_f)
-          {
-            sega_channel_button_pressed();
-          }
           running = sdl_control_update(event.key.keysym.sym);
           break;
         }
       }
     }
 
-    /* Check if Sega Channel menu triggered a game boot */
-    if (sc_boot_pending)
-    {
-      sc_boot_pending = 0;
-      sega_channel_boot_selected();
-    }
+    sc_update();
 
     sdl_video_update();
     sdl_sound_update(use_sound);
@@ -985,16 +1071,8 @@ int main (int argc, char **argv)
     }
   }
 
-  if (sram.on)
-  {
-    /* save SRAM */
-    fp = fopen("./game.srm", "wb");
-    if (fp!=NULL)
-    {
-      fwrite(sram.sram,0x10000,1, fp);
-      fclose(fp);
-    }
-  }
+  /* save SRAM */
+  sram_save();
 
   audio_shutdown();
   error_shutdown();

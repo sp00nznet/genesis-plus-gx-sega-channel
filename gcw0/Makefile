@@ -93,9 +93,8 @@ OBJECTS	+=      $(OBJDIR)/sram.o        \
 		$(OBJDIR)/md_cart.o	\
 		$(OBJDIR)/sms_cart.o	\
 		$(OBJDIR)/megasd.o	\
-		$(OBJDIR)/sega_channel.o \
-		$(OBJDIR)/sc_net.o
-
+		$(OBJDIR)/sega_channel.o
+		
 OBJECTS	+=      $(OBJDIR)/scd.o	\
 		$(OBJDIR)/cdd.o	\
 		$(OBJDIR)/cdc.o	\

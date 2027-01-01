@@ -1,46 +1,59 @@
-# Sega Channel Adapter Fork
+# Genesis Plus GX with the Sega Channel adapter
 
-![Custom Menus on Sega Channel - Movie Theater Theme](custommenus.png)
+This is a fork of [Genesis Plus GX](https://github.com/ekeeke/Genesis-Plus-GX),
+the Sega emulator by Eke-Eke, based on Genesis Plus by Charles MacDonald. All the
+emulation is their work. The fork adds one thing: original Sega Channel menu ROMs
+run, and the game you pick in the menu starts from your own collection.
 
-This fork adds **Sega Channel adapter emulation** to Genesis Plus GX, enabling the original Sega Channel menu ROMs to browse, download, and play games from a modern backend server.
+![Browsing a Sega Channel menu, starting a game and returning to the menu](sega_channel.gif)
 
-## What This Fork Adds
+It needs the server from
+[Sega Channel Revival](https://github.com/sp00nznet/sega-channel).
+**[The steps are in that repository's README](https://github.com/sp00nznet/sega-channel#getting-started)**:
+build, start the server, play. No ROMs are included.
 
-**Sega Channel Adapter Mapper** (`core/cart_hw/sega_channel.c`)
-- Full emulation of the SC adapter's bank switching registers ($A130F0-$A130FA)
-- Data transfer port ($A13040) and status register ($A13042)
-- SRAM overlay mode at $200000
-- Non-blocking serial port patches for adapter communication
-- Adapter state block initialization at $FF8400
-- Auto-detection via "Sega Channel" in ROM header
+## What is different from Genesis Plus GX
 
-**Network Game Loading** (`core/cart_hw/sc_net.c`)
-- TCP client connecting to the [Sega Channel backend server](https://github.com/sp00nznet/sega-channel)
-- On-demand ROM fetching: games download from the server when selected
-- Cross-platform: Winsock on Windows, BSD sockets on Unix
-- Configurable via `SC_SERVER_HOST` / `SC_SERVER_PORT` env vars
+- `core/cart_hw/sega_channel.c`: the adapter's bank registers, its SRAM and the
+  state the menu reads at startup, and the code that sees which game is picked. A
+  ROM with "Sega Channel" in its header gets it. `core/cart_hw/md_cart.c` has the
+  hooks.
+- `sdl/sc_net.c`: asks the server for a game over TCP. `SC_SERVER_HOST` and
+  `SC_SERVER_PORT` set its address (default `127.0.0.1` and `7654`).
+- `sdl/sdl2/main.c`: starts the game, keeps its saves in `sc_<checksum>.srm`, and
+  returns to the menu with Backspace. It also fixes the keypad keys of the
+  10-key Smash Controller, which read past the end of SDL2's key table.
+  The sound buffer no longer overflows when the emulator runs ahead of the sound.
+- `sdl/Makefile.sdl2`: the new files, and a flag that current GCC needs on Linux.
 
-**Menu-Driven Game Selection**
-- Navigate the authentic Sega Channel menu UI
-- Select any game -> fetched from server -> boots and plays
-- Backspace to return to the SC menu
-- F3/F4 to cycle game IDs, F5 for direct boot
+Only the SDL2 version plays Sega Channel games.
 
-**ROM Patching Support**
-- Works with patched SC ROMs that have custom game titles and categories
-- The companion [rom_patcher.py](https://github.com/sp00nznet/sega-channel/blob/master/tools/rom_patcher.py) tool creates custom menus from any SC ROM
+## Building
 
-## Why
+Windows, in an [MSYS2](https://www.msys2.org/) UCRT64 window:
 
-Sega Channel (1994-1998) was the world's first video game streaming service. A special cartridge-slot adapter connected to your cable TV line and downloaded Genesis games directly to its 4MB DRAM. 50 games rotated monthly. It was way ahead of its time.
+```bash
+pacman -S --needed git make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-SDL2 mingw-w64-ucrt-x86_64-zlib
+cd sdl
+make -f Makefile.sdl2
+./gen_sdl2 sega_channel.bin
+```
 
-This fork brings that experience back -- the real menu ROMs running on an accurate emulator, connected to a server that streams games from your own collection. The Thanksgiving 1995 menu with its autumn leaves. The category screens. The "Now Playing" banner. All of it, working again.
+On Debian or Ubuntu, install `build-essential libsdl2-dev zlib1g-dev` and run
+the same last three commands.
 
-See the [main project repo](https://github.com/sp00nznet/sega-channel) for the full server, tools, and hardware documentation.
+Arrow keys move, F is START and selects, A, S and D are A, B and C, Esc quits.
+There is no gamepad support in the SDL2 version yet.
+
+## License
+
+Genesis Plus GX has a [license that doesn't allow commercial use](LICENSE.txt),
+and this fork stays under it, additions included. You may not sell it or use it
+in something you sell, and builds you pass on must come with the source.
 
 ----
 
-*Original Genesis Plus GX README follows:*
+*The README of Genesis Plus GX follows.*
 
 ----
 

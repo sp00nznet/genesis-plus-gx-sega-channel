@@ -9,6 +9,9 @@ psp2/build_vita/*
 psp2/*.a
 sdl/gen_sdl
 sdl/gen_sdl2
+sdl/*.exe
+sdl/*.bin
+sdl/*.srm
 sdl/build_sdl
 sdl/build_sdl2
 
