@@ -9,6 +9,7 @@
 
 #define SOUND_FREQUENCY 48000
 #define SOUND_SAMPLES_SIZE  2048
+#define SOUND_BUFFER_SIZE   (SOUND_SAMPLES_SIZE * 2 * sizeof(short) * 20)
 
 #define VIDEO_WIDTH  320
 #define VIDEO_HEIGHT 240
@@ -90,7 +91,7 @@ static int sdl_sound_init()
   }
 
   sdl_sound.current_emulated_samples = 0;
-  n = SOUND_SAMPLES_SIZE * 2 * sizeof(short) * 20;
+  n = SOUND_BUFFER_SIZE;
   sdl_sound.buffer = (char*)malloc(n);
   if(!sdl_sound.buffer) {
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Error", "Can't allocate audio buffer", sdl_video.window);
@@ -111,6 +112,12 @@ static void sdl_sound_update(int enabled)
     short *out;
 
     SDL_LockAudio();
+    if (sdl_sound.current_pos + size * sizeof(short) > sdl_sound.buffer + SOUND_BUFFER_SIZE)
+    {
+      /* running faster than the sound plays: drop what is waiting */
+      sdl_sound.current_pos = sdl_sound.buffer;
+      sdl_sound.current_emulated_samples = 0;
+    }
     out = (short*)sdl_sound.current_pos;
     for(i = 0; i < size; i++)
     {
@@ -399,6 +406,9 @@ static void sc_play(void)
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Sega Channel", error, sdl_video.window);
     sc_return_to_menu();
   }
+
+  /* don't make up for the time spent waiting */
+  while (SDL_SemTryWait(sdl_sync.sem_sync) == 0);
 }
 
 /* called between two frames */

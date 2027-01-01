@@ -23,6 +23,7 @@ build, start the server, play. No ROMs are included.
 - `sdl/sdl2/main.c`: starts the game, keeps its saves in `sc_<checksum>.srm`, and
   returns to the menu with Backspace. It also fixes the keypad keys of the
   10-key Smash Controller, which read past the end of SDL2's key table.
+  The sound buffer no longer overflows when the emulator runs ahead of the sound.
 - `sdl/Makefile.sdl2`: the new files, and a flag that current GCC needs on Linux.
 
 Only the SDL2 version plays Sega Channel games.
