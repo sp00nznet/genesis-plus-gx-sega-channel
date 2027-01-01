@@ -328,7 +328,8 @@ unsigned int mapper_sega_channel_r(unsigned int address)
  *
  *  Every known menu ROM keeps a small navigation stack in 68K work RAM:
  *    $FFF750 (word)  - address of the current stack entry
- *    $FFF752...      - 8-byte entries: node address (long), cursor (word), 0
+ *    $FFF752...      - 8-byte entries: node address (long), first visible row
+ *                      (byte), selected item (byte), 0 (word)
  *  Entry 0 is the category screen, 1 the game list, 2 the game's description
  *  and 3 the loading screen, where the menu waits for the adapter to deliver.
  *
@@ -367,7 +368,7 @@ static uint32 sc_rom_long(uint32 address)
 int sega_channel_menu_title(char *title, int size)
 {
   uint32 node   = READ_WORD_LONG(work_ram, SC_NAV_STACK + 8);
-  uint32 cursor = *(uint16 *)(work_ram + SC_NAV_STACK + 12);
+  uint32 cursor = *(uint16 *)(work_ram + SC_NAV_STACK + 12) & 0xff;
   uint32 item   = sc_rom_long(sc_rom_long(node + 8) + cursor * 4);
   uint32 script = sc_rom_long(item);
   uint32 end    = sc_rom_long(item + 12);

@@ -395,6 +395,7 @@ static void sc_play(void)
 
   if (!started)
   {
+    fprintf(stderr, "%s\n", error);
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Sega Channel", error, sdl_video.window);
     sc_return_to_menu();
   }
