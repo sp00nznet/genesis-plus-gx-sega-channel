@@ -41,25 +41,12 @@ extern void sega_channel_reset(int hard_reset);
 extern void mapper_sega_channel_w(unsigned int address, unsigned int data);
 extern unsigned int mapper_sega_channel_r(unsigned int address);
 
-/* Per-frame update — populates comm buffer for game availability */
-extern void sega_channel_frame_update(void);
+/* Where the menu is: 0 = categories, 1 = game list, 2 = game description,
+ * 3 = loading screen (a game was picked), -1 = not a Sega Channel menu */
+extern int sega_channel_menu_depth(void);
 
-/* Called from SDL event handler when user presses A/Start */
-extern void sega_channel_button_pressed(void);
-
-/* Flag: set by frame_update, checked by main loop to trigger boot */
-extern int sc_boot_pending;
-
-/* Game selection for F5 boot */
-extern uint16 sc_selected_game_id;  /* current game ID for F5 boot */
-extern void sega_channel_select_next(int step);
-extern void sega_channel_select_prev(int step);
-extern void sega_channel_select_set(uint16 id);
-extern int sega_channel_boot_selected(void);  /* returns 1 on success */
-
-/* Save/restore menu ROM for returning to SC menu */
-extern void sega_channel_save_menu_rom(void);
-extern int sega_channel_restore_menu_rom(void);
+/* Title of the game under the cursor of the game list. Returns its length. */
+extern int sega_channel_menu_title(char *title, int size);
 
 /* Context save/load for state serialization */
 extern int sega_channel_context_save(uint8 *state);
